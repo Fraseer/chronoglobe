@@ -378,6 +378,7 @@ function check(name, ok, info) {
   const qd = qe.year <= 0 ? { n: String(1 - qe.year), era: "BC" } : { n: String(qe.year), era: "AD" };
   await qz.fill("#gYear", qd.n); await qz.selectOption("#gEra", qd.era); await qz.press("#gYear", "Enter"); await qz.waitForTimeout(300);
   st = await qz.evaluate(() => ({ q: window.__chronoglobe.quiz(), pop: document.querySelector("#gamePop").innerText }));
+  check("after the guess the card shows the event's description", !qe.description || (await qz.evaluate(() => (document.querySelector("#gameCard .g-desc") || {}).textContent)) === qe.description);
   check("a near-perfect guess scores close to 10,000 and shows the answer", st.q.revealed && st.q.results[0] > 9800 && /exact year/.test(st.pop), { results: st.q.results, pop: st.pop.slice(0, 120) });
   for (let i = 0; i < 4; i++) {
     await qz.click("#gameCard .btn.primary"); await qz.waitForTimeout(300);

@@ -2390,6 +2390,7 @@ function renderQuiz() {
   card.replaceChildren(...[
     h("span", { class: "g-round", text: `Round ${g.round + 1} of ${n}` }),
     h("h2", { class: "g-title", text: e.title }),
+    g.revealed && e.description ? h("p", { class: "g-desc", text: e.description }) : null,
     g.revealed ? null : h("p", { class: "g-hint", text: g.guess ? "Enter the year, or click the globe again to move your pin." : "Where did it happen? Click the globe." }),
     h("div", { class: "g-actions" },
       g.revealed ? h("button", { class: "btn primary", type: "button", text: last ? "See your score" : "Next round", onclick: nextRound }) : null,

@@ -303,6 +303,7 @@ body.gaming .stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: 
 }
 .game-card .g-round { font-size: 11px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
 .game-card .g-title { margin: 0; font-family: var(--font-display); font-weight: 600; font-size: 26px; line-height: 1.15; text-wrap: balance; overflow-wrap: anywhere; }
+.game-card .g-desc { margin: 0; max-width: 46ch; max-height: 7.5em; overflow-y: auto; font-size: 14px; line-height: 1.5; color: var(--ink-2); text-wrap: pretty; }
 .game-card .g-hint { margin: 0; font-size: 13px; color: var(--ink-2); }
 .game-card .g-score { font-family: var(--font-display); font-size: 34px; font-weight: 600; }
 .game-card .g-rows { width: 100%; display: grid; gap: 2px; margin: 4px 0; text-align: left; }
