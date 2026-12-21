@@ -939,6 +939,7 @@ const globe = (() => {
     haltSpin,
     get farMatches() { return farMatches; },
     getView() { return { rot: [rot[0], rot[1]], zoom }; },
+    getSize() { return { W, H, R }; },
     closeFan,
     fanPoints() { return fanHits.map((h) => ({ id: h.e.id, x: h.x, y: h.y })); },
     project(lng, lat) { return proj([lng, lat]); },
@@ -2249,8 +2250,9 @@ function onScrubStart() {
 const QUIZ_ROUNDS = 5;
 // Both halves fall off gently for near misses and reach exactly 0 at a limit: (1 - off/limit)²
 const falloff = (off, limit) => Math.round(5000 * Math.pow(Math.max(0, 1 - off / limit), 2));
-// up to 5,000 for the place: 500 km ≈ 4,500, 2,000 km ≈ 3,200, 5,000 km ≈ 1,250, 10,000 km or more = 0
-const placePoints = (km) => falloff(km, 10000);
+// up to 5,000 for the place: 100 km ≈ 4,800, 500 km ≈ 4,050, 1,000 km ≈ 3,200, 2,000 km ≈ 1,800,
+// 3,500 km ≈ 450, 5,000 km or more = 0
+const placePoints = (km) => falloff(km, 5000);
 // up to 5,000 for the year, with more leeway the longer ago it was: the limit is 50 years + 25% of
 // the event's age (62 years for 1977, about 680 for 480 BC)
 const timePoints = (off, year) => falloff(off, 50 + 0.25 * Math.max(0, NOW_YEAR - year));
@@ -2298,14 +2300,67 @@ function submitGuess() {
   r.total = r.place + r.time;
   g.results.push(r);
   g.revealed = true;
-  // frame both pins
-  const a = [g.guess.lng, g.guess.lat], b = [e.lng, e.lat], mid = d3.geoInterpolate(a, b)(0.5), d = d3.geoDistance(a, b);
-  globe.flyTo(mid[0], mid[1], { zoom: d < 0.03 ? 3 : d < 0.12 ? 2 : d < 0.5 ? 1.4 : 1 });
-  renderQuiz();
+  renderQuiz();   // first, so the result tag can be measured
+  frameReveal();
+}
+// The result tag sits on one side of the real spot: the side facing away from the guess, so the line
+// between the two pins runs the other way and the tag never covers it.
+const POP_GAP = 18, POP_MARGIN = 12;
+function popRect(side, ax, ay, tw, th) {
+  if (side === "above") return [ax - tw / 2, ay - POP_GAP - th, ax + tw / 2, ay - POP_GAP];
+  if (side === "below") return [ax - tw / 2, ay + POP_GAP, ax + tw / 2, ay + POP_GAP + th];
+  if (side === "left") return [ax - POP_GAP - tw, ay - th / 2, ax - POP_GAP, ay + th / 2];
+  return [ax + POP_GAP, ay - th / 2, ax + POP_GAP + tw, ay + th / 2];
+}
+// the two sides that face away from the guess: one up or down, one left or right
+const awaySides = (gx, gy, ax, ay) => [ay <= gy ? "above" : "below", ax >= gx ? "right" : "left"];
+// the free part of the globe view: everything below the round card
+function freeArea() {
+  const { W, H } = globe.getSize(), card = $("#gameCard");
+  const top = card.hidden ? 0 : card.offsetTop + card.offsetHeight;
+  return [POP_MARGIN, top + POP_MARGIN, W - POP_MARGIN, H - POP_MARGIN];
+}
+const popSize = () => { const pop = $("#gamePop"); return [pop.offsetWidth || 240, pop.offsetHeight || 110]; };
+// Zoom in as far as the guess, the real spot and the tag all fit in the free area (with room to
+// spare, so there's some map around them), then centre on them.
+function frameReveal() {
+  const g = state.game, e = g.pool[g.round];
+  const a = [g.guess.lng, g.guess.lat], b = [e.lng, e.lat], mid = d3.geoInterpolate(a, b)(0.5);
+  const { W, H, R } = globe.getSize(), [tw, th] = popSize(), free = freeArea();
+  const fw = (free[2] - free[0]) * 0.9, fh = (free[3] - free[1]) * 0.9;
+  const proj = d3.geoOrthographic().translate([W / 2, H / 2]);
+  // the box around both pins and the tag on a given side, at a given zoom and centre
+  const box = (z, side, c = mid) => {
+    proj.rotate([-c[0], -c[1]]).scale(R * z);
+    const [gx, gy] = proj(a), [ax, ay] = proj(b), t = popRect(side, ax, ay, tw, th), m = 36;
+    return [Math.min(gx - m, ax - m, t[0]), Math.min(gy - m, ay - m, t[1]), Math.max(gx + m, ax + m, t[2]), Math.max(gy + m, ay + m, t[3])];
+  };
+  const fits = (bx) => bx[2] - bx[0] <= fw && bx[3] - bx[1] <= fh;
+  proj.rotate([-mid[0], -mid[1]]).scale(R);
+  const [gx, gy] = proj(a), [ax, ay] = proj(b);
+  let best = null;
+  for (const side of awaySides(gx, gy, ax, ay)) {
+    let lo = 1, hi = 8;
+    if (!fits(box(lo, side))) { if (!best) best = { side, z: 1 }; continue; }
+    for (let i = 0; i < 18; i++) { const z = (lo + hi) / 2; if (fits(box(z, side))) lo = z; else hi = z; }
+    if (!best || lo > best.z + 0.02) best = { side, z: lo };
+  }
+  g.side = best.side;
+  // turn the globe until the middle of that box sits in the middle of the free area
+  let c = mid;
+  for (let i = 0; i < 4; i++) {
+    const bx = box(best.z, best.side, c);
+    const dx = (bx[0] + bx[2]) / 2 - (free[0] + free[2]) / 2, dy = (bx[1] + bx[3]) / 2 - (free[1] + free[3]) / 2;
+    if (Math.abs(dx) + Math.abs(dy) < 2) break;
+    const n = proj.invert([W / 2 + dx, H / 2 + dy]);
+    if (!n || !Number.isFinite(n[0]) || d3.geoDistance(n, mid) > 0.8) break;
+    c = n;
+  }
+  globe.flyTo(c[0], c[1], { zoom: best.z });
 }
 function nextRound() {
   const g = state.game;
-  g.round++; g.guess = null; g.revealed = false;
+  g.round++; g.guess = null; g.revealed = false; g.side = null;
   const v = globe.getView();
   globe.flyTo(-v.rot[0], -v.rot[1], { zoom: 1 });
   renderQuiz();
@@ -2371,6 +2426,25 @@ function positionGamePop() {
   if (!visible) return;
   const [x, y] = globe.project(p.lng, p.lat);
   pop.style.left = x + "px"; pop.style.top = y + "px";
+  let side = "above";
+  if (g.revealed && g.guess) {
+    // keep the tag off the line: pick a side facing away from the guess that fits on screen and
+    // doesn't touch the drawn line, keeping the current side while it still works
+    const [gx, gy] = globe.project(g.guess.lng, g.guess.lat), [tw, th] = popSize(), free = freeArea();
+    const line = d3.range(0, 1.0001, 1 / 24).map(d3.geoInterpolate([g.guess.lng, g.guess.lat], [p.lng, p.lat]))
+      .filter((q) => globe.angleTo(q[0], q[1]) < HALF_PI).map((q) => globe.project(q[0], q[1]));
+    const ok = (sd) => {
+      const r = popRect(sd, x, y, tw, th);
+      if (r[0] < free[0] - POP_MARGIN || r[2] > free[2] + POP_MARGIN || r[1] < free[1] - POP_MARGIN || r[3] > free[3] + POP_MARGIN) return false;
+      return !line.some(([lx, ly]) => lx > r[0] - 6 && lx < r[2] + 6 && ly > r[1] - 6 && ly < r[3] + 6);
+    };
+    const options = awaySides(gx, gy, x, y);
+    for (const sd of ["above", "below", "left", "right"]) if (!options.includes(sd)) options.push(sd);
+    if (g.side && options.includes(g.side)) options.unshift(g.side);
+    side = options.find(ok) || options[0];
+    g.side = side;
+  }
+  if (pop.dataset.side !== side) pop.dataset.side = side;
 }
 $("#gameBtn").addEventListener("click", startQuiz);
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && state.game) quitQuiz(); });
@@ -2406,7 +2480,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) rese
 resetIdle();
 
 // read-only hooks for the end-to-end tests
-window.__chronoglobe = Object.freeze({ flyTo: (lng, lat) => globe.flyTo(lng, lat), quiz: () => state.game && { round: state.game.round, rounds: state.game.pool.length, revealed: state.game.revealed, results: state.game.results.map((r) => r.total), e: state.game.pool[state.game.round] || null }, fan: () => globe.fanPoints(), project: (lng, lat) => globe.project(lng, lat), idleSpinning: () => globe.isSpinning(), view: () => globe.getView(), labelsShown: () => globe.labelsShown(), spin: () => globe.spinSpeed(), fading: () => afterglow.size });
+window.__chronoglobe = Object.freeze({ flyTo: (lng, lat) => globe.flyTo(lng, lat), quiz: () => state.game && { round: state.game.round, rounds: state.game.pool.length, revealed: state.game.revealed, results: state.game.results.map((r) => r.total), guess: state.game.guess, side: state.game.side || null, e: state.game.pool[state.game.round] || null }, fan: () => globe.fanPoints(), project: (lng, lat) => globe.project(lng, lat), idleSpinning: () => globe.isSpinning(), view: () => globe.getView(), labelsShown: () => globe.labelsShown(), spin: () => globe.spinSpeed(), fading: () => afterglow.size });
 
 // ---------- boot
 renderChrome(); renderStats(); renderView(); update();

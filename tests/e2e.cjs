@@ -384,6 +384,21 @@ function check(name, ok, info) {
     const g2 = await qz.locator("#globe").boundingBox();
     await qz.mouse.click(g2.x + g2.width / 2, g2.y + g2.height / 2); await qz.waitForTimeout(200);
     await qz.fill("#gYear", "1500"); await qz.click("#gamePop .btn.primary"); await qz.waitForTimeout(300);
+    if (i === 0) {
+      // the reveal frames both pins below the card, and the tag stays clear of the line between them
+      await qz.waitForTimeout(1800);
+      st = await qz.evaluate(() => {
+        const q = window.__chronoglobe.quiz(), P = window.__chronoglobe.project, wrap = document.querySelector("#globe").getBoundingClientRect();
+        const card = document.querySelector("#gameCard").getBoundingClientRect(), pop = document.querySelector("#gamePop").getBoundingClientRect();
+        const g = P(q.guess.lng, q.guess.lat), a = P(q.e.lng, q.e.lat);
+        const inFree = ([x, y]) => x >= 0 && x <= wrap.width && y >= card.bottom - wrap.top && y <= wrap.height;
+        const line = d3.range(0, 1.0001, 1 / 40).map(d3.geoInterpolate([q.guess.lng, q.guess.lat], [q.e.lng, q.e.lat])).map((c) => P(c[0], c[1]));
+        const hit = line.filter(([x, y]) => x + wrap.left > pop.left && x + wrap.left < pop.right && y + wrap.top > pop.top && y + wrap.top < pop.bottom).length;
+        return { side: q.side, g, a, both: inFree(g) && inFree(a), hit, zoom: window.__chronoglobe.view().zoom, km: Math.round(d3.geoDistance([q.guess.lng, q.guess.lat], [q.e.lng, q.e.lat]) * 6371) };
+      });
+      check("the reveal zooms to show both the guess and the real spot", st.both, st);
+      check("the result tag doesn't cover the line between the pins", st.hit === 0 && !!st.side, st);
+    }
   }
   await qz.click("#gameCard .btn.primary"); await qz.waitForTimeout(300);
   st = await qz.evaluate(() => document.querySelector("#gameCard").innerText);
