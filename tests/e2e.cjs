@@ -460,13 +460,19 @@ function check(name, ok, info) {
   check("on a small phone the result tag stays on screen, below the card and off the line", spots.length === 5 && spots.every((x) => x.ok && !x.hit), spots);
   await small.context().close();
   // the next day: 6 events, 5 asked, so the unasked one comes up plus four repeats
-  await qz.evaluate(() => { const k = "chronoglobe:quiz:v1", r = JSON.parse(localStorage.getItem(k)); r.day = "2020-01-01"; r.ids = ["gone"]; r.results = []; localStorage.setItem(k, JSON.stringify(r)); });
+  await qz.evaluate(() => { const k = "chronoglobe:quiz:v1", r = JSON.parse(localStorage.getItem(k)); r.day = "2020-01-01"; r.history = { "2020-01-01": { score: 20000, rounds: 5 }, [new Date().getFullYear() + "-01-02"]: { score: 31000, rounds: 5 }, junk: { score: 1, rounds: 5 } }; r.ids = ["gone"]; r.results = []; r.done = false; localStorage.setItem(k, JSON.stringify(r)); });
   await qz.reload(); await qz.waitForTimeout(1200);
   st = { btn: (await qz.innerText("#gameBtn")).trim() };
   await qz.click("#gameBtn"); await qz.waitForTimeout(800);
   const day2 = await quizRec(qz);
   st = { ...st, day1: day1.ids, day2: day2.ids };
   check("a new day brings a new quiz", st.btn === "Daily quiz" && day2.ids.length === 5 && !day2.ids.includes("gone") && day2.results.length === 0, st);
+  await qz.click("#gameCard .btn >> text=Past results"); await qz.waitForTimeout(200);
+  st = { stats: await qz.evaluate(() => [...document.querySelectorAll(".g-stats dd")].map((d) => d.textContent)), days: await qz.evaluate(() => [...document.querySelectorAll(".g-day")].map((d) => d.children[0].textContent + "|" + d.children[2].textContent)) };
+  const rb = await qz.locator("#globe").boundingBox(); await qz.mouse.click(rb.x + rb.width / 2, rb.y + rb.height * 0.8); await qz.waitForTimeout(200);
+  st.pin = await qz.evaluate(() => window.__chronoglobe.quiz().guess);
+  await qz.click("#gameCard .btn >> text=Back to quiz"); st.back = await cardText(qz);
+  check("past results list each day newest first with the average, best and count", st.stats.join() === "25,500,31,000,2" && st.days.join() === "2 January|31,000,1 January 2020|20,000" && !st.pin && /Round 1 of 5/i.test(st.back), st);
   // the day's events depend only on the date and the logbook
   st = await qz.evaluate(() => {
     const pick = window.__chronoglobe.pickQuiz, ev = Array.from({ length: 31 }, (_, i) => ({ id: "e" + i, createdAt: 1 }));
@@ -626,6 +632,10 @@ function check(name, ok, info) {
   await phone.click("#boardMe .btn >> text=Remove me"); await phone.waitForTimeout(500);
   st.after = await boardRows(phone); st.posted = Object.keys(boardOf());
   check("a player can change their name or take themselves off", /Fraser \(you\)/.test(st.rows[1]) && st.after.length === 2 && !st.posted.includes("u-fraser"), st);
+  await desk.click("#gameCard .btn >> text=Past results"); await desk.waitForTimeout(200);
+  st = await cardText(desk);
+  check("a finished quiz is in past results, on every device", st.split(total.toLocaleString("en")).length === 4 && /Played\s+1\b/.test(st), st);
+  await desk.click("#gameCard .btn >> text=Back to score"); await desk.waitForTimeout(300);
   // the next day: with a name set, the score posts itself
   await phone.fill("#boardName", "Fraser"); await phone.click("#boardMe .btn.primary"); await phone.waitForTimeout(400);
   await phone.click("#gameCard .g-actions .btn.primary");
@@ -636,6 +646,8 @@ function check(name, ok, info) {
   await phone.reload(); await phone.waitForTimeout(1500); await phone.click("#gameBtn"); await phone.waitForTimeout(600);
   for (let i = 0; i < 5; i++) { if (i) { await phone.click("#gameCard .btn.primary"); await phone.waitForTimeout(300); } await answer(phone); }
   st = { posted: boardOf(), rec: (await quizRec(phone, "chronoglobe:quiz:v1:u-fraser")).day };
+  st.history = (await quizRec(phone, "chronoglobe:quiz:v1:u-fraser")).history; st.cloud = cloudDocs.get("u-fraser/quiz").get("daily").history;
+  check("the previous day's score stays in past results", st.history["2020-01-01"].score === total && Object.keys(st.history).includes(today) && Object.keys(st.cloud).length === Object.keys(st.history).length, st);
   check("on later days the score joins the board as soon as the quiz is finished", st.rec === today && st.posted["u-fraser"] && st.posted["u-fraser"].name === "Fraser", st);
   await phone.click("#gameCard .btn.primary"); await phone.waitForTimeout(300); await phone.click("#gameCard .g-actions .btn.primary"); await phone.waitForTimeout(300);
   await desk.click("#gameCard .g-actions .btn.primary"); await desk.waitForTimeout(300);

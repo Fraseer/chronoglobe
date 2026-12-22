@@ -322,6 +322,13 @@ body.gaming .stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: 
 .game-card .g-rank i { font-style: normal; font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
 .game-card .g-row > .g-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .game-card .g-row.g-me { background: color-mix(in srgb, var(--sage) 45%, transparent); font-weight: 600; }
+.game-card .g-stats { display: flex; justify-content: center; gap: 28px; margin: 4px 0; }
+.game-card .g-stats dt { font-size: 12px; color: var(--muted); }
+.game-card .g-stats dd { margin: 0; font-family: var(--font-display); font-size: 26px; font-weight: 600; line-height: 1.2; }
+.game-card .g-day { grid-template-columns: 9.5em minmax(0, 1fr) 4em; align-items: center; }
+.game-card .g-day b { text-align: right; }
+.game-card .g-bar { display: block; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.game-card .g-bar i { display: block; height: 100%; background: var(--sand); }
 .game-card .g-join { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; margin: 4px 6px; }
 .game-card .g-join input { flex: 1 1 130px; min-width: 0; max-width: 240px; border: 1px solid var(--field-edge); border-radius: 6px; background: var(--raised); padding: 6px 8px; font-size: 14px; }
 .game-card .g-join input:focus { outline: 2px solid var(--ink); outline-offset: -1px; }

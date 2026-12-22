@@ -12,7 +12,7 @@ service cloud.firestore {
         && validEvent(request.resource.data, eventId);
     }
 
-    // the daily quiz: today's events and the player's answers. Private
+    // the daily quiz: today's events, the player's answers and past scores. Private
     // to the account, the shared logbook's owner included.
     match /users/{uid}/quiz/daily {
       allow read, delete: if request.auth != null && request.auth.uid == uid;
@@ -21,13 +21,14 @@ service cloud.firestore {
     }
 
     function validQuiz(q) {
-      return q.keys().hasOnly(['day', 'ids', 'results', 'done', 'name'])
+      return q.keys().hasOnly(['day', 'ids', 'results', 'done', 'name', 'history'])
         && q.keys().hasAll(['day', 'ids', 'results', 'done'])
         && q.day is string && q.day.size() <= 10
         && q.ids is list && q.ids.size() <= 5
         && q.results is list && q.results.size() <= 5
         && q.done is bool
-        && q.get('name', '') is string && q.get('name', '').size() <= 40;
+        && q.get('name', '') is string && q.get('name', '').size() <= 40
+        && q.get('history', {}) is map && q.get('history', {}).size() <= 5000;
     }
 
     // the daily scoreboard: anyone can read it. A signed-in person adds only their own line, around

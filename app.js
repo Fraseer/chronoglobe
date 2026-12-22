@@ -862,7 +862,7 @@ const globe = (() => {
     const [x, y] = localXY(ev);
     if (state.game) {
       // quiz: a click on the globe drops (or moves) the player's pin until they've guessed
-      if (state.game.revealed || state.game.round >= state.game.pool.length) return;
+      if (state.game.showResults || state.game.revealed || state.game.round >= state.game.pool.length) return;
       if (Math.hypot(x - W / 2, y - H / 2) <= R * zoom) {
         const ll = proj.invert([x, y]);
         if (ll && Number.isFinite(ll[0]) && Number.isFinite(ll[1])) placeGuess(ll[1], ll[0]);
@@ -2258,7 +2258,7 @@ function onScrubStart() {
 // ======================================================================
 const QUIZ_ROUNDS = 5;
 // The record: { day, ids: the day's events, results: one per answered round, done, name: what the
-// scoreboard calls you }. It's kept in this browser (one per account, plus one for signed out) and,
+// scoreboard calls you, history: { day: { score, rounds } } for every finished quiz }. It's kept in this browser (one per account, plus one for signed out) and,
 // when signed in, in the account at users/<uid>/quiz/daily so it follows you between devices.
 const QUIZ_KEY = "chronoglobe:quiz:v1";
 const quizMem = new Map();   // stands in when the browser won't store it
@@ -2273,9 +2273,18 @@ function dayKey(offset = 0) {
 function normQuiz(r) {
   if (!r || typeof r !== "object") return null;
   // a day beyond tomorrow comes from a wrong clock and would block every quiz until then
-  const extra = typeof r.name === "string" ? { name: cleanName(r.name) } : {};
+  const history = {};
+  for (const [d, x] of Object.entries(r.history || {})) {
+    if (/^\d{4}-\d\d-\d\d$/.test(d) && x && Number.isFinite(x.score) && x.rounds >= 1) history[d] = { score: x.score, rounds: x.rounds };
+  }
+  const extra = typeof r.name === "string" ? { history, name: cleanName(r.name) } : { history };
   const ok = typeof r.day === "string" && r.day <= dayKey(1) && Array.isArray(r.ids) && Array.isArray(r.results);
-  return ok ? { day: r.day, ids: r.ids.map(String), results: r.results, done: !!r.done, ...extra } : { day: "", ids: [], results: [], done: false, ...extra };
+  return ok ? logScore({ day: r.day, ids: r.ids.map(String), results: r.results, done: !!r.done, ...extra }) : { day: "", ids: [], results: [], done: false, ...extra };
+}
+// a finished quiz goes into the history, which is all that's left of it once the next one starts
+function logScore(rec) {
+  if (rec.done && rec.results.length) rec.history = Object.assign({}, rec.history, { [rec.day]: { score: quizTotal(rec), rounds: rec.results.length } });
+  return rec;
 }
 function readQuiz(key = quizKey()) {
   let raw = quizMem.get(key);
@@ -2287,6 +2296,7 @@ function keepQuiz(rec, key = quizKey()) {
   if (lsSet(key, raw)) quizMem.delete(key); else quizMem.set(key, raw);
 }
 function saveQuiz(rec) {
+  logScore(rec);
   keepQuiz(rec);
   if (state.store === "cloud") pushQuiz(rec);
   renderGameBtn();
@@ -2299,7 +2309,7 @@ function mergeQuiz(mine, theirs) {
   if (!mine || !theirs) return mine || theirs;
   const [first, other] = quizAhead(mine, theirs) ? [mine, theirs] : [theirs, mine];
   const name = first.name != null ? first.name : other.name;
-  return Object.assign({}, first, name != null ? { name } : {});
+  return Object.assign({}, first, { history: Object.assign({}, other.history, first.history) }, name != null ? { name } : {});
 }
 function startQuizSync() {
   stopQuizSync();
@@ -2312,7 +2322,7 @@ function startQuizSync() {
     const mine = readQuiz(), theirs = snap.exists ? normQuiz(snap.data()) : null;
     const rec = mergeQuiz(mine, theirs);
     if (rec) keepQuiz(rec);
-    if (mine && (!theirs || quizAhead(mine, theirs))) pushQuiz(rec);
+    if (mine && (!theirs || quizAhead(mine, theirs) || Object.keys(mine.history).some((d) => !theirs.history[d]))) pushQuiz(rec);
     quizIsReady();
     quizChanged();
   }, (err) => { console.warn("Chronoglobe: the quiz isn't syncing", err && err.code); quizIsReady(); });
@@ -2493,7 +2503,7 @@ async function startQuiz() {
 }
 function openQuiz() {
   let rec = readQuiz();
-  if (!rec || rec.day < dayKey()) rec = { day: dayKey(), ids: [], results: [], done: false, ...(rec && rec.name != null ? { name: rec.name } : {}) };
+  if (!rec || rec.day < dayKey()) rec = { day: dayKey(), ids: [], results: [], done: false, history: rec ? rec.history : {}, ...(rec && rec.name != null ? { name: rec.name } : {}) };
   if (!rec.done) {
     // drop unanswered events that have been deleted since the quiz was set
     rec.ids = rec.ids.filter((id, i) => i < rec.results.length || quizEvent(id));
@@ -2637,13 +2647,13 @@ function renderQuiz() {
   const g = state.game, card = $("#gameCard"), pop = $("#gamePop");
   if (!g) { card.hidden = true; pop.hidden = true; return; }
   card.hidden = false;
+  if (g.showResults) { renderResults(card); pop.hidden = true; return; }
   const n = g.pool.length;
   if (g.round >= n) {
     const total = g.results.reduce((s, r) => s + r.total, 0);
     const today = g.day >= dayKey();
-    const [yy, mm, dd] = g.day.split("-").map(Number);
     card.replaceChildren(
-      h("span", { class: "g-round", text: `${today ? "Today's score" : "Your score"} · ${new Date(yy, mm - 1, dd).toLocaleDateString("en-GB", { day: "numeric", month: "long" })}` }),
+      h("span", { class: "g-round", text: `${today ? "Today's score" : "Your score"} · ${fmtDay(g.day)}` }),
       h("span", { class: "g-score", text: `${fmtNum(total)}` }),
       h("p", { class: "g-hint", text: `out of ${fmtNum(n * 10000)}` }),
       h("div", { class: "g-scroll" },
@@ -2656,7 +2666,8 @@ function renderQuiz() {
         h("b", { text: fmtNum(r.total) }))))),
       h("p", { class: "g-hint", text: today ? "The next quiz is tomorrow." : "A new daily quiz is ready." }),
       h("div", { class: "g-actions" },
-        h("button", { class: "btn primary", type: "button", text: "Back to logbook", onclick: quitQuiz })));
+        h("button", { class: "btn primary", type: "button", text: "Back to logbook", onclick: quitQuiz }),
+        h("button", { class: "btn", type: "button", text: "Past results", onclick: () => showResults(true) })));
     openBoard(g.day);
     pop.hidden = true;
     return;
@@ -2669,7 +2680,8 @@ function renderQuiz() {
     g.revealed ? null : h("p", { class: "g-hint", text: g.guess ? "Enter the year, or click the globe again to move your pin." : "Where did it happen? Click the globe." }),
     h("div", { class: "g-actions" },
       g.revealed ? h("button", { class: "btn primary", type: "button", text: last ? "See your score" : "Next round", onclick: nextRound }) : null,
-      g.revealed && last ? null : h("button", { class: "btn ghost", type: "button", text: "Finish later", onclick: quitQuiz }))].filter(Boolean));
+      g.revealed && last ? null : h("button", { class: "btn ghost", type: "button", text: "Finish later", onclick: quitQuiz }),
+      g.revealed ? null : h("button", { class: "btn ghost", type: "button", text: "Past results", onclick: () => showResults(true) }))].filter(Boolean));
   if (!g.guess) { pop.hidden = true; return; }
   pop.hidden = false;
   if (!g.revealed) {
@@ -2689,6 +2701,39 @@ function renderQuiz() {
       h("div", { class: "g-pts" }, h("span", { text: `Place ${fmtNum(r.place)}` }), h("span", { text: `Time ${fmtNum(r.time)}` }), h("strong", { text: fmtNum(r.total) })));
   }
   positionGamePop();
+}
+const fmtDay = (day) => {
+  const [y, m, d] = day.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString("en-GB", { day: "numeric", month: "long", ...(y !== NOW_YEAR ? { year: "numeric" } : {}) });
+};
+// ---------- past results: every finished quiz, newest first, with the average
+function showResults(on) {
+  if (!state.game) return;
+  closeBoard();
+  state.game.showResults = on;
+  renderQuiz();
+  globe.request();
+}
+function renderResults(card) {
+  const g = state.game, rec = readQuiz(), history = (rec && rec.history) || {}, days = Object.keys(history).sort().reverse();
+  const back = h("div", { class: "g-actions" },
+    h("button", { class: "btn primary", type: "button", text: g.round >= g.pool.length ? "Back to score" : "Back to quiz", onclick: () => showResults(false) }));
+  if (!days.length) {
+    card.replaceChildren(h("span", { class: "g-round", text: "Your results" }), h("p", { class: "g-hint", text: "Finish a daily quiz and your score will be kept here." }), back);
+    return;
+  }
+  const scores = days.map((d) => history[d].score), stat = (label, value) => h("div", null, h("dt", { text: label }), h("dd", { text: value }));
+  card.replaceChildren(
+    h("span", { class: "g-round", text: "Your results" }),
+    h("dl", { class: "g-stats" },
+      stat("Average", fmtNum(Math.round(scores.reduce((a, b) => a + b, 0) / scores.length))),
+      stat("Best", fmtNum(Math.max(...scores))),
+      stat("Played", fmtNum(days.length))),
+    h("div", { class: "g-scroll" }, h("ol", { class: "g-rows" }, days.map((d) => h("li", { class: "g-row g-day" },
+      h("span", { text: fmtDay(d) }),
+      h("i", { class: "g-bar", "aria-hidden": "true" }, h("i", { style: `width: ${clamp(history[d].score / (history[d].rounds * 100), 0, 100)}%` })),
+      h("b", { text: fmtNum(history[d].score) }))))),
+    back);
 }
 // keep the popup on its pin (the guess while guessing, the real spot once revealed)
 function positionGamePop() {
