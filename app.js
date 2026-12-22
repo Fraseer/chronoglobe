@@ -2252,13 +2252,14 @@ function onScrubStart() {
 }
 
 // ======================================================================
-// Daily quiz: guess where and when your logged events happened. One quiz a day; once it's finished
+// Daily quiz: guess where and when events happened. One quiz a day, the same for everyone: its events
+// always come from the shared logbook (or, with none set up, from this logbook). Once it's finished
 // only that day's score is shown until the next day.
 // ======================================================================
 const QUIZ_ROUNDS = 5;
-// The record: { day, ids: the day's events, results: one per answered round, done, seen: { eventId:
-// the last day it was asked }, name: what the scoreboard calls you }. It's kept in this browser (one per account, plus one for signed
-// out) and, when signed in, in the account at users/<uid>/quiz/daily so it follows you between devices.
+// The record: { day, ids: the day's events, results: one per answered round, done, name: what the
+// scoreboard calls you }. It's kept in this browser (one per account, plus one for signed out) and,
+// when signed in, in the account at users/<uid>/quiz/daily so it follows you between devices.
 const QUIZ_KEY = "chronoglobe:quiz:v1";
 const quizMem = new Map();   // stands in when the browser won't store it
 const quizSync = { unsub: null, ready: true, waiters: [], reopen: false };
@@ -2271,10 +2272,8 @@ function dayKey(offset = 0) {
 }
 function normQuiz(r) {
   if (!r || typeof r !== "object") return null;
-  const seen = {};
-  for (const [id, d] of Object.entries(r.seen || {})) if (typeof d === "string") seen[id] = d;
   // a day beyond tomorrow comes from a wrong clock and would block every quiz until then
-  const extra = typeof r.name === "string" ? { seen, name: cleanName(r.name) } : { seen };
+  const extra = typeof r.name === "string" ? { name: cleanName(r.name) } : {};
   const ok = typeof r.day === "string" && r.day <= dayKey(1) && Array.isArray(r.ids) && Array.isArray(r.results);
   return ok ? { day: r.day, ids: r.ids.map(String), results: r.results, done: !!r.done, ...extra } : { day: "", ids: [], results: [], done: false, ...extra };
 }
@@ -2298,11 +2297,9 @@ function pushQuiz(rec) { quizDoc().set(rec).catch((err) => console.warn("Chronog
 const quizAhead = (a, b) => a.day > b.day || (a.day === b.day && (a.done !== b.done ? a.done : a.results.length > b.results.length));
 function mergeQuiz(mine, theirs) {
   if (!mine || !theirs) return mine || theirs;
-  const seen = Object.assign({}, theirs.seen);
-  for (const id in mine.seen) if (!seen[id] || mine.seen[id] > seen[id]) seen[id] = mine.seen[id];
   const [first, other] = quizAhead(mine, theirs) ? [mine, theirs] : [theirs, mine];
   const name = first.name != null ? first.name : other.name;
-  return Object.assign({}, first, { seen }, name != null ? { name } : {});
+  return Object.assign({}, first, name != null ? { name } : {});
 }
 function startQuizSync() {
   stopQuizSync();
@@ -2315,7 +2312,7 @@ function startQuizSync() {
     const mine = readQuiz(), theirs = snap.exists ? normQuiz(snap.data()) : null;
     const rec = mergeQuiz(mine, theirs);
     if (rec) keepQuiz(rec);
-    if (mine && (!theirs || quizAhead(mine, theirs) || Object.keys(mine.seen).some((id) => !theirs.seen[id] || mine.seen[id] > theirs.seen[id]))) pushQuiz(rec);
+    if (mine && (!theirs || quizAhead(mine, theirs))) pushQuiz(rec);
     quizIsReady();
     quizChanged();
   }, (err) => { console.warn("Chronoglobe: the quiz isn't syncing", err && err.code); quizIsReady(); });
@@ -2335,7 +2332,7 @@ const quizDone = () => { const r = readQuiz(); return !!(r && r.done && r.day >=
 function renderGameBtn() {
   const done = quizDone();
   $("#gameBtnLabel").textContent = done ? "Today's score" : "Daily quiz";
-  $("#gameBtn").title = done ? "See how you did today. The next quiz is tomorrow." : "Guess where and when your events happened. A new quiz every day.";
+  $("#gameBtn").title = done ? "See how you did today. The next quiz is tomorrow." : "Guess where and when events happened. A new quiz every day, the same for everyone.";
 }
 // ---------- scoreboard: scores/<day>/players/<uid> = { name, score, rounds, at }
 // Everyone who finishes the day's quiz while signed in can add their score, under a name they choose
@@ -2428,18 +2425,42 @@ function renderBoardMe() {
     }
   } }, input, add), h("p", { class: "g-hint", text: "Everyone who plays can see this name and your score." }));
 }
-// The day's events: never asked first, then those asked longest ago, in an order that's fixed for the
-// day so two devices starting separately get the same quiz.
-function pickQuiz(day, seen) {
+// The events quizzes are drawn from. Read fresh rather than taken from the list on screen, which may
+// be an old copy kept on this device and would give this player a different quiz.
+const quizPool = { day: "", events: null };
+async function loadQuizPool() {
+  if (!SHOWCASE) { quizPool.events = state.events; return; }
+  if (quizPool.events && quizPool.day === dayKey()) return;
+  if (!cloud.db) throw new Error("not connected");
+  const snap = await Promise.race([
+    cloud.db.collection("users").doc(SHOWCASE).collection("events").get(),
+    new Promise((_, no) => setTimeout(() => no(new Error("timed out")), 10000))]);
+  Object.assign(quizPool, { day: dayKey(), events: snap.docs.map((d) => normEvent(d.id, d.data())).filter(Boolean) });
+}
+const quizEvent = (id) => (quizPool.events || []).find((e) => e.id === id) || null;
+// The day's events, worked out from the date and the logbook alone so every player gets the same ones.
+// It replays the days since quizzes began: each takes events not asked yet, then those asked longest
+// ago. An event can only be in quizzes for days that began, everywhere on Earth, after it was added, so
+// adding one can't change a quiz people are already playing.
+const QUIZ_EPOCH = "2026-12-22", DAY_MS = 86400000;
+function pickQuiz(day, events) {
   const mix = (str) => {
     let x = 2166136261;
     for (let i = 0; i < str.length; i++) x = Math.imul(x ^ str.charCodeAt(i), 16777619);
     x = Math.imul(x ^ (x >>> 16), 2246822507); x = Math.imul(x ^ (x >>> 13), 3266489909);
     return (x ^ (x >>> 16)) >>> 0;
   };
-  return state.events.map((e) => ({ id: e.id, last: seen[e.id] || "", k: mix(`${day}:${e.id}`) }))
-    .sort((a, b) => (a.last < b.last ? -1 : a.last > b.last ? 1 : a.k - b.k || (a.id < b.id ? -1 : 1)))
-    .slice(0, QUIZ_ROUNDS).map((x) => x.id);
+  // the shuffle is fixed, so deleting an event moves the rest up by one instead of reordering them all
+  const all = events.map((e) => ({ id: e.id, added: e.createdAt || 0, last: -1, k: mix(`${QUIZ_EPOCH}:${e.id}`) }))
+    .sort((a, b) => a.k - b.k || (a.id < b.id ? -1 : 1));
+  const end = Date.parse(day);
+  let picked = [];
+  for (let t = Math.min(Date.parse(QUIZ_EPOCH), end); t <= end; t += DAY_MS) {
+    const inTime = all.filter((e) => e.added < t - 14 * 3600000);   // the earliest time zone is UTC+14
+    picked = (inTime.length >= QUIZ_ROUNDS ? inTime : all.slice()).sort((a, b) => a.last - b.last).slice(0, QUIZ_ROUNDS);
+    for (const e of picked) e.last = t;
+  }
+  return picked.map((e) => e.id);
 }
 // Both halves fall off gently for near misses and reach exactly 0 at a limit: (1 - off/limit)²
 const falloff = (off, limit) => Math.round(5000 * Math.pow(Math.max(0, 1 - off / limit), 2));
@@ -2453,27 +2474,35 @@ const fmtNum = (n) => n.toLocaleString("en");
 let quizOpening = false;
 async function startQuiz() {
   if (quizOpening) return;
-  // signed in: hear from the account first, in case today's quiz was played on another device
-  if (!quizSync.ready) {
-    quizOpening = true;
-    await new Promise((r) => { quizSync.waiters.push(r); setTimeout(r, 3000); });
+  if (state.store === "connecting") { toast("Still loading. Try again in a moment."); return; }
+  quizOpening = true;
+  $("#gameBtn").setAttribute("aria-busy", "true");
+  try {
+    // signed in: hear from the account first, in case today's quiz was played on another device
+    if (!quizSync.ready) await new Promise((r) => { quizSync.waiters.push(r); setTimeout(r, 3000); });
+    if (!quizDone()) await loadQuizPool();
+  } catch (err) {
+    console.warn("Chronoglobe: couldn't load the quiz", err && (err.code || err.message));
+    toast("Couldn't load today's quiz. Check your connection and try again.");
+    return;
+  } finally {
     quizOpening = false;
+    $("#gameBtn").removeAttribute("aria-busy");
   }
   openQuiz();
 }
 function openQuiz() {
   let rec = readQuiz();
-  if (!rec || rec.day < dayKey()) rec = { day: dayKey(), ids: [], results: [], done: false, seen: rec ? rec.seen : {}, ...(rec && rec.name != null ? { name: rec.name } : {}) };
+  if (!rec || rec.day < dayKey()) rec = { day: dayKey(), ids: [], results: [], done: false, ...(rec && rec.name != null ? { name: rec.name } : {}) };
   if (!rec.done) {
-    if (!state.events.length) {
-      const loading = state.store === "connecting" || ((state.store === "cloud" || state.store === "showcase") && !cloud.seen);
-      toast(loading ? "Your events are still loading. Try again in a moment." : "Add a few events first, then the quiz can test you on them.");
+    // drop unanswered events that have been deleted since the quiz was set
+    rec.ids = rec.ids.filter((id, i) => i < rec.results.length || quizEvent(id));
+    if (!rec.ids.length) rec.ids = pickQuiz(rec.day, quizPool.events || []);
+    if (!rec.ids.length) {
+      toast(SHOWCASE ? "There's no quiz today. Try again tomorrow." : "Add a few events first, then the quiz can test you on them.");
       if (state.game) quitQuiz();
       return;
     }
-    // drop unanswered events that have been deleted since the quiz was set
-    rec.ids = rec.ids.filter((id, i) => i < rec.results.length || byId(id));
-    if (!rec.ids.length) rec.ids = pickQuiz(rec.day, rec.seen);
     rec.done = rec.results.length >= rec.ids.length;
     saveQuiz(rec);
   }
@@ -2481,7 +2510,7 @@ function openQuiz() {
   closeBoard();
   if (state.view === "form") closeForm();
   closeDetail();
-  state.game = { day: rec.day, pool: rec.ids.map((id) => byId(id) || null), round: rec.results.length, results: rec.results.slice(), guess: null, revealed: false };
+  state.game = { day: rec.day, pool: rec.ids.map(quizEvent), round: rec.results.length, results: rec.results.slice(), guess: null, revealed: false };
   document.body.classList.add("gaming");
   hideTip();
   const v = globe.getView();
@@ -2523,7 +2552,6 @@ function submitGuess() {
   if (rec && rec.day === g.day) {
     rec.results = g.results.slice();
     rec.done = g.results.length >= g.pool.length;
-    rec.seen[e.id] = g.day;
     saveQuiz(rec);
     // already on the scoreboard on an earlier day: this score joins it without asking again
     postScore(rec).catch(() => {});
@@ -2737,7 +2765,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) rese
 resetIdle();
 
 // read-only hooks for the end-to-end tests
-window.__chronoglobe = Object.freeze({ flyTo: (lng, lat) => globe.flyTo(lng, lat), quiz: () => state.game && { round: state.game.round, rounds: state.game.pool.length, revealed: state.game.revealed, results: state.game.results.map((r) => r.total), guess: state.game.guess, side: state.game.side || null, e: state.game.pool[state.game.round] || null }, fan: () => globe.fanPoints(), project: (lng, lat) => globe.project(lng, lat), idleSpinning: () => globe.isSpinning(), view: () => globe.getView(), labelsShown: () => globe.labelsShown(), spin: () => globe.spinSpeed(), fading: () => afterglow.size });
+window.__chronoglobe = Object.freeze({ pickQuiz, flyTo: (lng, lat) => globe.flyTo(lng, lat), quiz: () => state.game && { round: state.game.round, rounds: state.game.pool.length, revealed: state.game.revealed, results: state.game.results.map((r) => r.total), guess: state.game.guess, side: state.game.side || null, e: state.game.pool[state.game.round] || null }, fan: () => globe.fanPoints(), project: (lng, lat) => globe.project(lng, lat), idleSpinning: () => globe.isSpinning(), view: () => globe.getView(), labelsShown: () => globe.labelsShown(), spin: () => globe.spinSpeed(), fading: () => afterglow.size });
 
 // ---------- boot
 renderChrome(); renderStats(); renderView(); update();

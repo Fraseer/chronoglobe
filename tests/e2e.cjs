@@ -458,13 +458,25 @@ function check(name, ok, info) {
   check("on a small phone the result tag stays on screen, below the card and off the line", spots.length === 5 && spots.every((x) => x.ok && !x.hit), spots);
   await small.context().close();
   // the next day: 6 events, 5 asked, so the unasked one comes up plus four repeats
-  await qz.evaluate(() => { const k = "chronoglobe:quiz:v1", r = JSON.parse(localStorage.getItem(k)); r.day = "2020-01-01"; for (const id in r.seen) r.seen[id] = "2020-01-01"; localStorage.setItem(k, JSON.stringify(r)); });
+  await qz.evaluate(() => { const k = "chronoglobe:quiz:v1", r = JSON.parse(localStorage.getItem(k)); r.day = "2020-01-01"; r.ids = ["gone"]; r.results = []; localStorage.setItem(k, JSON.stringify(r)); });
   await qz.reload(); await qz.waitForTimeout(1200);
   st = { btn: (await qz.innerText("#gameBtn")).trim() };
   await qz.click("#gameBtn"); await qz.waitForTimeout(800);
   const day2 = await quizRec(qz);
   st = { ...st, day1: day1.ids, day2: day2.ids };
-  check("a new day brings a new quiz that starts with the event not asked yet", st.btn === "Daily quiz" && day2.ids.length === 5 && !day1.ids.includes(day2.ids[0]) && day2.results.length === 0, st);
+  check("a new day brings a new quiz", st.btn === "Daily quiz" && day2.ids.length === 5 && !day2.ids.includes("gone") && day2.results.length === 0, st);
+  // the day's events depend only on the date and the logbook
+  st = await qz.evaluate(() => {
+    const pick = window.__chronoglobe.pickQuiz, ev = Array.from({ length: 31 }, (_, i) => ({ id: "e" + i, createdAt: 1 }));
+    const day = (n) => new Date(Date.UTC(2026, 11, 22 + n)).toISOString().slice(0, 10), week = [0, 1, 2, 3, 4, 5, 6].map((n) => pick(day(n), ev));
+    const added = ev.concat({ id: "new", createdAt: Date.UTC(2026, 11, 25, 9) }), wo = ev.filter((e) => e.id !== week[1][0]);
+    const t0 = performance.now(); pick(day(3650), ev);
+    return { week, first31: new Set(week.flat().slice(0, 31)).size, lens: week.map((w) => new Set(w).size), order: pick(day(4), ev.slice().reverse()).join() === week[4].join(),
+      sameDay: pick(day(3), added).join() === week[3].join(), later: [4, 5].some((n) => pick(day(n), added).includes("new")), kept: pick(day(3), wo).filter((id) => week[3].includes(id)).length, ms: performance.now() - t0 };
+  });
+  check("no event repeats until all have been asked, whatever order they load in", st.first31 === 31 && st.lens.every((n) => n === 5) && st.order, st);
+  check("adding an event leaves that day's quiz alone and it joins soon after; deleting one barely moves it", st.sameDay && st.later && st.kept >= 4, st);
+  check("working out the quiz stays quick after ten years", st.ms < 500, st.ms);
   await answer(qz);
   await qz.reload(); await qz.waitForTimeout(1200);
   await qz.click("#gameBtn"); await qz.waitForTimeout(500);
@@ -721,6 +733,17 @@ function check(name, ok, info) {
   st.startAfter = await v3.isVisible("#startCard");
   check("a visitor can sign in from the score card and add the score they just got", /Sign in to add/.test(st.out) && /Today's score/i.test(st.card) && st.name === "Fraser" && !st.start && st.startAfter && st.rows.some((r) => /Fraser \(you\)/.test(r)), st);
   await v3.context().close();
+  // a signed-in player with their own logbook still gets the shared logbook's quiz
+  cloudDocs.set("u-fraser", new Map([1, 2, 3, 4, 5, 6].map((i) => ["mine" + i, { id: "mine" + i, title: "My event " + i, year: 1000 + i, lat: i, lng: i, category: "culture", description: "x", createdAt: 1 }])));
+  cloudDocs.delete("u-fraser/quiz");
+  const v4 = await visitor();
+  await v4.click("#signInBtn"); await v4.waitForTimeout(1500);
+  st = { n: await v4.evaluate(() => document.querySelector("#countAll").textContent) };
+  await v4.click("#gameBtn"); await v4.waitForTimeout(700);
+  st.ids = (await quizRec(v4, "chronoglobe:quiz:v1:u-fraser")).ids.slice().sort().join(); st.card = await cardText(v4);
+  await answer(v4); st.after = await cardText(v4);
+  check("a signed-in player with their own events is asked the shared logbook's", st.n === "6" && st.ids === "s1,s2" && /Shared: /.test(st.card) && /Round 1 of 2/i.test(st.after), st);
+  await v4.context().close();
   cloudServer.close();
   }
 
