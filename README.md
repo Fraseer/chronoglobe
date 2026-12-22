@@ -16,6 +16,7 @@ Built for keeping track of the events from daily history guessing games like [An
   - **Weighted / Even** changes the scale: weighted gives recent centuries more room.
 - **Sidebar**: *This year* lists the events in the current window; *Full timeline* shows everything in date order along a vertical spine, grouped by century, with a marker for the slider's year that moves as you scrub; clicking an event there lights it up, moves the timeline to its year and turns the globe to it while staying on the list, and double-clicking (or Enter) opens its details. An event's details also list the other events from the same year.
 - **Daily quiz**: a guessing game on your own events, one quiz a day, changing at midnight where you are. It asks events you haven't been asked before, and once every event has been asked, the ones asked longest ago. Each answer is saved as you give it, so you can leave and finish later the same day; once finished, the button shows only that day's score until the next quiz. Signed in, the quiz and its history follow your account between devices (this needs the current `firestore.rules` published; until then each device keeps its own). Each of up to 5 rounds shows an event's title; click the globe where you think it happened, enter the year, and see how close you were. Up to 5,000 points for the place and 5,000 for the year, each as 5,000 × (1 − off ÷ limit)², so near misses lose little and the score reaches 0 at the limit: 5,000 km for the place, and 50 years plus 25% of the event's age for the year (so dates long ago are judged more leniently). When you guess, the globe zooms to show both your pin and the real spot, with the result tag placed on the far side so it never covers the line between them. Event dots, the timeline, the lists and the historical borders are hidden while you play.
+- **Scoreboard**: the finished quiz's score card lists everyone who added their score that day, best first (up to 50). Anyone can read it; adding a score needs a sign-in and a name you choose, which is then used on later days without asking. You can change the name or remove yourself from that card. Scores are worked out in the browser, so the board is for fun rather than proof, and everyone is asked about the events in their own logbook. Needs the current `firestore.rules` published.
 - **Add event**: title, year (BC/AD), optional day and month, place, optional category and description. Pick the place by typing a city or country and choosing from the suggestions (about 240 historic places and the 177 countries on the map are built in), or by clicking the globe.
 
 ## Syncing between devices
@@ -73,7 +74,8 @@ End-to-end checks run in headless Chromium with Playwright:
 ```sh
 npm install
 npx playwright install chromium
-npm test
+npm test                          # every part, side by side
+node tests/e2e.cjs quiz cloud     # or just some: app, quiz, cloud, phones
 ```
 
 They cover syncing between two devices (with a stand-in for Firebase: signing in, live updates, deletes, signing out and back in), selecting and closing events, centring on a clicked point, the timeline spinning the globe (and Lock stopping it), names hiding while dragging, points fading out, the same-year list, cancelling a typed year, adding and editing events, saving across reloads, syncing between tabs, export and import (including keeping newer edits and rejecting bad files), full and blocked storage, and layout at phone widths from 320 to 430 px. Set `CHROMIUM_PATH` to use a Chromium build you already have.

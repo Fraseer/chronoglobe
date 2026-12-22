@@ -1576,10 +1576,12 @@ function startCloud(user) {
   clearTimeout(cloudWait);
   Object.assign(cloud, { user, seen: false, serverSeen: false, merged: false, pending: false, offline: false, failed: false });
   lsSet(SIGNED_IN_KEY, "1");
+  const reopen = quizSync.reopen;   // signed in from the score card: go back to it
   if (state.game) quitQuiz();
   state.store = "cloud";
   state.events = [];
   startQuizSync();
+  if (reopen) startQuiz();
   if (state.loaded) eventsChanged(); else renderView();
   renderChrome();
   cloud.unsub = eventsCol().onSnapshot({ includeMetadataChanges: true }, (snap) => {
@@ -2255,11 +2257,11 @@ function onScrubStart() {
 // ======================================================================
 const QUIZ_ROUNDS = 5;
 // The record: { day, ids: the day's events, results: one per answered round, done, seen: { eventId:
-// the last day it was asked } }. It's kept in this browser (one per account, plus one for signed
+// the last day it was asked }, name: what the scoreboard calls you }. It's kept in this browser (one per account, plus one for signed
 // out) and, when signed in, in the account at users/<uid>/quiz/daily so it follows you between devices.
 const QUIZ_KEY = "chronoglobe:quiz:v1";
 const quizMem = new Map();   // stands in when the browser won't store it
-const quizSync = { unsub: null, ready: true, waiters: [] };
+const quizSync = { unsub: null, ready: true, waiters: [], reopen: false };
 const quizKey = () => (cloud.user ? `${QUIZ_KEY}:${cloud.user.uid}` : QUIZ_KEY);
 const quizDoc = () => cloud.db.collection("users").doc(cloud.user.uid).collection("quiz").doc("daily");
 // the local calendar day, so the quiz changes at the player's own midnight
@@ -2272,8 +2274,9 @@ function normQuiz(r) {
   const seen = {};
   for (const [id, d] of Object.entries(r.seen || {})) if (typeof d === "string") seen[id] = d;
   // a day beyond tomorrow comes from a wrong clock and would block every quiz until then
+  const extra = typeof r.name === "string" ? { seen, name: cleanName(r.name) } : { seen };
   const ok = typeof r.day === "string" && r.day <= dayKey(1) && Array.isArray(r.ids) && Array.isArray(r.results);
-  return ok ? { day: r.day, ids: r.ids.map(String), results: r.results, done: !!r.done, seen } : { day: "", ids: [], results: [], done: false, seen };
+  return ok ? { day: r.day, ids: r.ids.map(String), results: r.results, done: !!r.done, ...extra } : { day: "", ids: [], results: [], done: false, ...extra };
 }
 function readQuiz(key = quizKey()) {
   let raw = quizMem.get(key);
@@ -2297,7 +2300,9 @@ function mergeQuiz(mine, theirs) {
   if (!mine || !theirs) return mine || theirs;
   const seen = Object.assign({}, theirs.seen);
   for (const id in mine.seen) if (!seen[id] || mine.seen[id] > seen[id]) seen[id] = mine.seen[id];
-  return Object.assign({}, quizAhead(mine, theirs) ? mine : theirs, { seen });
+  const [first, other] = quizAhead(mine, theirs) ? [mine, theirs] : [theirs, mine];
+  const name = first.name != null ? first.name : other.name;
+  return Object.assign({}, first, { seen }, name != null ? { name } : {});
 }
 function startQuizSync() {
   stopQuizSync();
@@ -2331,6 +2336,97 @@ function renderGameBtn() {
   const done = quizDone();
   $("#gameBtnLabel").textContent = done ? "Today's score" : "Daily quiz";
   $("#gameBtn").title = done ? "See how you did today. The next quiz is tomorrow." : "Guess where and when your events happened. A new quiz every day.";
+}
+// ---------- scoreboard: scores/<day>/players/<uid> = { name, score, rounds, at }
+// Everyone who finishes the day's quiz while signed in can add their score, under a name they choose
+// (never their Google name without them confirming it). Later days are added by themselves.
+const BOARD_MAX = 50, NAME_MAX = 20;
+const board = { unsub: null, day: "", rows: null, failed: false, editing: false };
+const cleanName = (v) => [...String(v || "").replace(/\s+/g, " ").replace(/\p{C}/gu, "").trim()].slice(0, NAME_MAX).join("").trim();
+const playersCol = (day) => cloud.db.collection("scores").doc(day).collection("players");
+const quizTotal = (rec) => rec.results.reduce((sum, r) => sum + r.total, 0);
+async function postScore(rec) {
+  if (state.store !== "cloud" || !rec || !rec.done || !rec.name) return;
+  await playersCol(rec.day).doc(cloud.user.uid).set({ name: rec.name, score: quizTotal(rec), rounds: rec.results.length, at: Date.now() });
+}
+function openBoard(day) {
+  closeBoard();
+  if (!cloud.db) return;
+  board.day = day;
+  // in case it didn't get through when the quiz was finished
+  const rec = readQuiz();
+  if (rec && rec.day === day) postScore(rec).catch(() => {});
+  board.unsub = playersCol(day).orderBy("score", "desc").limit(BOARD_MAX).onSnapshot((snap) => {
+    if (snap.metadata.fromCache && !snap.docs.length) return;
+    board.failed = false;
+    board.rows = snap.docs.map((d) => { const r = d.data(); return { id: d.id, name: cleanName(r.name) || "Player", score: Number(r.score) || 0, at: Number(r.at) || 0 }; })
+      .sort((a, b) => b.score - a.score || a.at - b.at);
+    renderBoard();
+    if (!$("#boardMe").contains(document.activeElement)) renderBoardMe();
+  }, (err) => { console.warn("Chronoglobe: the scoreboard is unavailable", err && err.code); board.failed = true; renderBoard(); renderBoardMe(); });
+  renderBoard(); renderBoardMe();
+}
+function closeBoard() {
+  if (board.unsub) board.unsub();
+  Object.assign(board, { unsub: null, day: "", rows: null, failed: false, editing: false });
+}
+function renderBoard() {
+  const list = $("#boardList");
+  if (!list) return;
+  if (!board.rows || !board.rows.length) {
+    list.replaceChildren(h("p", { class: "g-hint", text: board.failed ? "The scoreboard can't be loaded right now." : board.rows ? "No scores yet. Be the first." : "Loading the scoreboard…" }));
+    return;
+  }
+  const uid = cloud.user && cloud.user.uid;
+  const row = (r, rank) => h("li", { class: "g-row g-rank" + (r.id === uid ? " g-me" : "") },
+    h("i", { text: rank }), h("span", { class: "g-name", text: r.id === uid ? `${r.name} (you)` : r.name }), h("b", { text: fmtNum(r.score) }));
+  // equal scores share a place
+  const items = board.rows.map((r) => row(r, String(board.rows.findIndex((x) => x.score === r.score) + 1)));
+  const rec = readQuiz();
+  if (uid && rec && rec.name && rec.done && rec.day === board.day && board.rows.length >= BOARD_MAX && !board.rows.some((r) => r.id === uid)) items.push(row({ id: uid, name: rec.name, score: quizTotal(rec) }, "–"));
+  list.replaceChildren(h("ol", { class: "g-rows" }, items));
+}
+// the player's own part: sign in, choose a name, or change it
+function renderBoardMe() {
+  const me = $("#boardMe");
+  if (!me) return;
+  if (board.failed) { me.replaceChildren(); return; }
+  if (state.store !== "cloud") {
+    me.replaceChildren(h("div", { class: "g-join" }, h("span", { class: "g-hint", text: "Sign in to add your score." }),
+      h("button", { class: "btn", type: "button", text: "Sign in", onclick: () => { quizSync.reopen = true; signIn(); } })));
+    return;
+  }
+  const rec = readQuiz(), uid = cloud.user.uid;
+  if (!rec || rec.day !== board.day || !rec.done) { me.replaceChildren(); return; }
+  if (rec.name && !board.editing) {
+    me.replaceChildren(h("div", { class: "g-join" }, h("span", { class: "g-hint", text: `You're on the board as ${rec.name}.` }),
+      h("button", { class: "btn ghost", type: "button", text: "Change name", onclick: () => { board.editing = true; renderBoardMe(); $("#boardName").focus(); } }),
+      h("button", { class: "btn ghost", type: "button", text: "Remove me", onclick: () => {
+        rec.name = ""; saveQuiz(rec); renderBoardMe();
+        playersCol(board.day).doc(uid).delete().catch(() => toast("Your score couldn't be removed. Try again."));
+      } })));
+    return;
+  }
+  const input = h("input", { id: "boardName", maxlength: String(NAME_MAX), autocomplete: "nickname", "aria-label": "Name on the scoreboard", placeholder: "Your name",
+    value: rec.name || cleanName((cloud.user.displayName || "").split(" ")[0]) });
+  const add = h("button", { class: "btn primary", type: "submit", text: rec.name ? "Save name" : "Add my score" });
+  const sync = () => { add.disabled = !cleanName(input.value); };
+  input.addEventListener("input", sync); sync();
+  me.replaceChildren(h("form", { class: "g-join", onsubmit: async (ev) => {
+    ev.preventDefault();
+    const name = cleanName(input.value), cur = readQuiz();
+    if (!name || !cur || cur.day !== board.day) return;
+    add.disabled = true;
+    try {
+      await postScore(Object.assign({}, cur, { name }));
+      cur.name = name; saveQuiz(cur); board.editing = false;
+      renderBoard(); renderBoardMe();
+    } catch (err) {
+      console.warn("Chronoglobe: score not added", err && err.code);
+      toast("Your score couldn't be added. Try again later.");
+      sync();
+    }
+  } }, input, add), h("p", { class: "g-hint", text: "Everyone who plays can see this name and your score." }));
 }
 // The day's events: never asked first, then those asked longest ago, in an order that's fixed for the
 // day so two devices starting separately get the same quiz.
@@ -2367,7 +2463,7 @@ async function startQuiz() {
 }
 function openQuiz() {
   let rec = readQuiz();
-  if (!rec || rec.day < dayKey()) rec = { day: dayKey(), ids: [], results: [], done: false, seen: rec ? rec.seen : {} };
+  if (!rec || rec.day < dayKey()) rec = { day: dayKey(), ids: [], results: [], done: false, seen: rec ? rec.seen : {}, ...(rec && rec.name != null ? { name: rec.name } : {}) };
   if (!rec.done) {
     if (!state.events.length) {
       const loading = state.store === "connecting" || ((state.store === "cloud" || state.store === "showcase") && !cloud.seen);
@@ -2382,6 +2478,7 @@ function openQuiz() {
     saveQuiz(rec);
   }
   stopPlay();
+  closeBoard();
   if (state.view === "form") closeForm();
   closeDetail();
   state.game = { day: rec.day, pool: rec.ids.map((id) => byId(id) || null), round: rec.results.length, results: rec.results.slice(), guess: null, revealed: false };
@@ -2394,6 +2491,8 @@ function openQuiz() {
 }
 function quitQuiz() {
   state.game = null;
+  closeBoard();
+  quizSync.reopen = false;
   document.body.classList.remove("gaming");
   $("#gameCard").hidden = true; $("#gamePop").hidden = true;
   renderView(); update(); globe.request();
@@ -2426,6 +2525,8 @@ function submitGuess() {
     rec.done = g.results.length >= g.pool.length;
     rec.seen[e.id] = g.day;
     saveQuiz(rec);
+    // already on the scoreboard on an earlier day: this score joins it without asking again
+    postScore(rec).catch(() => {});
   }
   g.revealed = true;
   renderQuiz();   // first, so the result tag can be measured
@@ -2517,12 +2618,16 @@ function renderQuiz() {
       h("span", { class: "g-round", text: `${today ? "Today's score" : "Your score"} · ${new Date(yy, mm - 1, dd).toLocaleDateString("en-GB", { day: "numeric", month: "long" })}` }),
       h("span", { class: "g-score", text: `${fmtNum(total)}` }),
       h("p", { class: "g-hint", text: `out of ${fmtNum(n * 10000)}` }),
+      h("div", { class: "g-scroll" },
+      cloud.db ? h("section", { class: "g-board", "aria-label": "Scoreboard" }, h("h3", { class: "g-sub", text: "Scoreboard" }), h("div", { id: "boardList", "aria-live": "polite" }), h("div", { id: "boardMe" })) : null,
+      h("h3", { class: "g-sub", text: "Your rounds" }),
       h("div", { class: "g-rows" }, g.results.map((r) => h("div", { class: "g-row" },
         h("span", null, h("span", { text: r.title }), h("span", { class: "g-split", text: `${fmtNum(r.km)} km, ${yrs(r.off)} out · Place ${fmtNum(r.place)} · Time ${fmtNum(r.time)}` })),
-        h("b", { text: fmtNum(r.total) })))),
+        h("b", { text: fmtNum(r.total) }))))),
       h("p", { class: "g-hint", text: today ? "The next quiz is tomorrow." : "A new daily quiz is ready." }),
       h("div", { class: "g-actions" },
         h("button", { class: "btn primary", type: "button", text: "Back to logbook", onclick: quitQuiz })));
+    openBoard(g.day);
     pop.hidden = true;
     return;
   }

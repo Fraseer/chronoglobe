@@ -313,6 +313,20 @@ body.gaming .stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: 
 .game-card .g-split { font-size: 11.5px; color: var(--muted); }
 .game-card .g-row b { font-family: var(--font-mono); font-weight: 500; font-variant-numeric: tabular-nums; }
 .game-card .g-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 2px; }
+/* the score card scrolls inside so its button stays in view */
+.game-card .g-scroll { width: 100%; max-height: max(150px, calc(100vh - 330px)); max-height: max(150px, calc(100dvh - 330px)); overflow-y: auto; display: grid; gap: 4px; align-content: start; }
+.game-card .g-sub { margin: 6px 6px 0; font-size: 13px; font-weight: 600; text-align: left; }
+.game-card .g-board { display: grid; gap: 4px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.game-card ol.g-rows { list-style: none; padding: 0; }
+.game-card .g-rank { grid-template-columns: 2.2em minmax(0, 1fr) auto; align-items: baseline; }
+.game-card .g-rank i { font-style: normal; font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.game-card .g-row > .g-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.game-card .g-row.g-me { background: color-mix(in srgb, var(--sage) 45%, transparent); font-weight: 600; }
+.game-card .g-join { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; margin: 4px 6px; }
+.game-card .g-join input { flex: 1 1 130px; min-width: 0; max-width: 240px; border: 1px solid var(--field-edge); border-radius: 6px; background: var(--raised); padding: 6px 8px; font-size: 14px; }
+.game-card .g-join input:focus { outline: 2px solid var(--ink); outline-offset: -1px; }
+@media (max-width: 900px) { .game-card .g-join input { font-size: 16px; } }
+body.gaming #startCard { display: none; }
 .game-pop {
   position: absolute; z-index: 6; left: 0; top: 0; width: max-content; min-width: 230px; max-width: min(300px, calc(100vw - 32px));
   background: var(--raised); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 8px 24px rgba(40, 30, 10, .18); padding: 10px 12px; display: grid; gap: 8px;

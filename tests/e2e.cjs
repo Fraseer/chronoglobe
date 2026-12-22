@@ -32,6 +32,7 @@ function mockFirebase(cloudUrl) {
   const eventsOf = (uid) => ({
     doc: (id) => docRef(uid, id),
     get: () => call("GET", null, "?uid=" + encodeURIComponent(uid)).then((rows) => ({ docs: rows.map((r) => ({ id: r.id, data: () => r.data })) })),
+    orderBy(field) { const all = this; return { limit: (n) => ({ onSnapshot: (next, error) => all.onSnapshot((snap) => next({ docs: snap.docs.slice().sort((a, b) => b.data()[field] - a.data()[field]).slice(0, n), metadata: snap.metadata }), error) }) }; },
     onSnapshot(opts, next, error) {
       if (typeof opts === "function") { error = next; next = opts; }
       let stopped = false, last = null;
@@ -51,7 +52,7 @@ function mockFirebase(cloudUrl) {
   const auth = {
     onAuthStateChanged(cb) { authListeners.push(cb); setTimeout(() => cb(user), 20); return () => {}; },
     getRedirectResult: () => Promise.resolve(null),
-    signInWithPopup() { user = { uid: "u-fraser", email: "fraser@example.com" }; localStorage.setItem(AUTH_KEY, JSON.stringify(user)); setTimeout(emitAuth, 10); return Promise.resolve({ user }); },
+    signInWithPopup() { user = window.MOCK_USER || { uid: "u-fraser", email: "fraser@example.com", displayName: "Fraser Example" }; localStorage.setItem(AUTH_KEY, JSON.stringify(user)); setTimeout(emitAuth, 10); return Promise.resolve({ user }); },
     signInWithRedirect() { return this.signInWithPopup(); },
     signOut() { user = null; localStorage.removeItem(AUTH_KEY); setTimeout(emitAuth, 10); return Promise.resolve(); },
   };
@@ -60,7 +61,7 @@ function mockFirebase(cloudUrl) {
   authFn.GoogleAuthProvider = GoogleAuthProvider;
   const db = {
     enablePersistence: () => Promise.resolve(),
-    collection: () => ({ doc: (uid) => ({ collection: (name) => (name === "events" ? eventsOf(uid) : window.QUIZ_DENIED ? { doc: () => denied } : eventsOf(uid + "/" + name)) }) }),
+    collection: (root) => ({ doc: (uid) => ({ collection: (name) => (name === "events" ? eventsOf(uid) : window.QUIZ_DENIED ? { doc: () => denied, orderBy: () => ({ limit: () => denied }) } : eventsOf((root === "scores" ? "scores/" : "") + uid + "/" + name)) }) }),
     batch() { const ops = []; return { set(ref, data) { ops.push(() => ref.set(data)); return this; }, async commit() { for (const op of ops) await op(); } }; },
   };
   window.firebase = { apps: [], initializeApp(cfg) { this.apps.push(cfg); }, auth: authFn, firestore: () => db };
@@ -96,9 +97,21 @@ function check(name, ok, info) {
   const val = (p, sel) => p.evaluate((s) => document.querySelector(s).value, sel);
   const stored = (p) => p.evaluate(() => JSON.parse(localStorage.getItem("chronoglobe:events:v1") || "null"));
 
+  const quizRec = (pg, key = "chronoglobe:quiz:v1") => pg.evaluate((k) => JSON.parse(localStorage.getItem(k) || "null"), key);
+  const answer = async (pg) => {
+    const b = await pg.locator("#globe").boundingBox();
+    await pg.mouse.click(b.x + b.width / 2, b.y + b.height / 2); await pg.waitForTimeout(200);
+    await pg.fill("#gYear", "1500"); await pg.click("#gamePop .btn.primary"); await pg.waitForTimeout(300);
+  };
+  const cardText = (pg) => pg.evaluate(() => (document.querySelector("#gameCard").hidden ? "" : document.querySelector("#gameCard").innerText));
+  let st;
+  // the suite splits into parts that don't depend on each other: node tests/e2e.cjs app quiz (no names = all)
+  const wanted = process.argv.slice(2), part = (name) => !wanted.length || wanted.includes(name);
+
+  if (part("app")) {
   // ---------------------------------------------------------------- desktop
   const p = await newPage({ viewport: { width: 1400, height: 860 } });
-  let st = await p.evaluate(() => ({ rows: document.querySelectorAll("#listItems .ev").length, sel: document.querySelectorAll('.ev[aria-current="true"]').length, sync: document.querySelector("#sync").textContent }));
+  st = await p.evaluate(() => ({ rows: document.querySelectorAll("#listItems .ev").length, sel: document.querySelectorAll('.ev[aria-current="true"]').length, sync: document.querySelector("#sync").textContent }));
   check("first visit seeds 6 starter events; starts in 1977 with its two events lit and nothing selected", st.rows === 2 && st.sel === 0 && st.sync === "Saved in this browser", st);
   check("starter events are written to localStorage", ((await stored(p)) || []).length === 6);
 
@@ -369,6 +382,9 @@ function check(name, ok, info) {
   check("moving the year swaps the border map", (await hb.evaluate(() => document.querySelector("#hudBorders").textContent)) === "Borders c. AD 200");
   await hb.context().close();
 
+  }
+
+  if (part("quiz")) {
   // ---------------------------------------------------------------- quiz
   const qz = await newPage({ viewport: { width: 1300, height: 860 } });
   await qz.click("#gameBtn"); await qz.waitForTimeout(1500);
@@ -413,13 +429,6 @@ function check(name, ok, info) {
   await qz.click("#gameCard .btn >> text=Back to logbook"); await qz.waitForTimeout(300);
   st = await qz.evaluate(() => ({ q: window.__chronoglobe.quiz(), timeline: getComputedStyle(document.querySelector(".timeline")).display }));
   check("leaving the quiz brings the logbook back", !st.q && st.timeline !== "none", st);
-  const quizRec = (pg, key = "chronoglobe:quiz:v1") => pg.evaluate((k) => JSON.parse(localStorage.getItem(k) || "null"), key);
-  const answer = async (pg) => {
-    const b = await pg.locator("#globe").boundingBox();
-    await pg.mouse.click(b.x + b.width / 2, b.y + b.height / 2); await pg.waitForTimeout(200);
-    await pg.fill("#gYear", "1500"); await pg.click("#gamePop .btn.primary"); await pg.waitForTimeout(300);
-  };
-  const cardText = (pg) => pg.evaluate(() => (document.querySelector("#gameCard").hidden ? "" : document.querySelector("#gameCard").innerText));
   const day1 = await quizRec(qz);
   await qz.reload(); await qz.waitForTimeout(1200);
   st = { btn: await qz.innerText("#gameBtn") };
@@ -515,6 +524,9 @@ function check(name, ok, info) {
   check("a removed new example doesn't come back", st === "ex-guillotine,ex-gutenberg,mine", st);
   await old.context().close();
 
+  }
+
+  if (part("cloud")) {
   // ---------------------------------------------------------------- syncing between devices (Firebase stand-in)
   const cloudDocs = new Map();
   const cloudServer = http.createServer((req, res) => {
@@ -578,16 +590,50 @@ function check(name, ok, info) {
   check("a quiz started on one device carries on where it was on another", /Round 3 of 5/i.test(st), st);
   for (let i = 0; i < 3; i++) { await answer(phone); await phone.click("#gameCard .btn.primary"); await phone.waitForTimeout(300); }
   st = { phone: await cardText(phone) };
-  await phone.click("#gameCard .btn.primary"); await desk.waitForTimeout(700);
+  await phone.click("#gameCard .g-actions .btn.primary"); await desk.waitForTimeout(700);
   st.btn = (await desk.innerText("#gameBtn")).trim(); await desk.click("#gameBtn"); await desk.waitForTimeout(500); st.desk = await cardText(desk);
   check("finishing it on one device shows the same score on the other", st.btn === "Today's score" && st.desk === st.phone && /Today's score/i.test(st.desk), st);
-  await desk.click("#gameCard .btn.primary"); await desk.waitForTimeout(300);
+  // the scoreboard: a second player, then this one joins from one device and shows up on the other
+  const today = (await quizRec(phone, "chronoglobe:quiz:v1:u-fraser")).day, boardKey = `scores/${today}/players`;
+  const boardOf = () => Object.fromEntries(cloudDocs.get(boardKey) || new Map());
+  const boardRows = (pg) => pg.evaluate(() => [...document.querySelectorAll("#boardList .g-rank")].map((li) => [...li.children].map((c) => c.textContent).join("|") + (li.classList.contains("g-me") ? "|me" : "")));
+  st = { rows: await cardText(desk), posted: boardOf(), name: await desk.inputValue("#boardName") };
+  check("a score isn't published until the player adds it, with their first name suggested", /No scores yet/.test(st.rows) && !Object.keys(st.posted).length && st.name === "Fraser", st);
+  cloudDocs.set(boardKey, new Map([["u-ann", { name: "Ann", score: 49000, rounds: 5, at: 1 }], ["u-bob", { name: "<b>Bob</b>", score: 0, rounds: 5, at: 2 }]]));
+  await desk.fill("#boardName", "  Fraz   E "); await desk.click("#boardMe .btn.primary"); await desk.waitForTimeout(500);
+  const total = (await quizRec(desk, "chronoglobe:quiz:v1:u-fraser")).results.reduce((s, r) => s + r.total, 0);
+  st = { rows: await boardRows(desk), mine: boardOf()["u-fraser"], total };
+  check("the scoreboard ranks everyone who added a score and marks your own", st.rows.length === 3 && st.rows[0] === "1|Ann|49,000" && st.rows[1] === `2|Fraz E (you)|${total.toLocaleString("en")}|me` && st.rows[2] === "3|<b>Bob</b>|0" && st.mine.score === total && st.mine.rounds === 5, st);
+  await phone.click("#gameBtn"); await phone.waitForTimeout(600);
+  st = { rows: await boardRows(phone), me: await phone.innerText("#boardMe") };
+  check("the name follows the account to another device", st.rows.length === 3 && /on the board as Fraz E/.test(st.me), st);
+  await phone.click("#boardMe .btn >> text=Change name"); await phone.fill("#boardName", "Fraser"); await phone.press("#boardName", "Enter"); await phone.waitForTimeout(500);
+  st = { rows: await boardRows(phone) };
+  await phone.click("#boardMe .btn >> text=Remove me"); await phone.waitForTimeout(500);
+  st.after = await boardRows(phone); st.posted = Object.keys(boardOf());
+  check("a player can change their name or take themselves off", /Fraser \(you\)/.test(st.rows[1]) && st.after.length === 2 && !st.posted.includes("u-fraser"), st);
+  // the next day: with a name set, the score posts itself
+  await phone.fill("#boardName", "Fraser"); await phone.click("#boardMe .btn.primary"); await phone.waitForTimeout(400);
+  await phone.click("#gameCard .g-actions .btn.primary");
+  // (both devices and the account go back a day, or the other device would restore today's finished quiz)
+  for (const pg of [desk, phone]) await pg.evaluate(() => { const k = "chronoglobe:quiz:v1:u-fraser", r = JSON.parse(localStorage.getItem(k)); r.day = "2020-01-01"; localStorage.setItem(k, JSON.stringify(r)); });
+  const rq = cloudDocs.get("u-fraser/quiz").get("daily");
+  cloudDocs.get("u-fraser/quiz").set("daily", { ...rq, day: "2020-01-01" }); cloudDocs.delete(boardKey);
+  await phone.reload(); await phone.waitForTimeout(1500); await phone.click("#gameBtn"); await phone.waitForTimeout(600);
+  for (let i = 0; i < 5; i++) { if (i) { await phone.click("#gameCard .btn.primary"); await phone.waitForTimeout(300); } await answer(phone); }
+  st = { posted: boardOf(), rec: (await quizRec(phone, "chronoglobe:quiz:v1:u-fraser")).day };
+  check("on later days the score joins the board as soon as the quiz is finished", st.rec === today && st.posted["u-fraser"] && st.posted["u-fraser"].name === "Fraser", st);
+  await phone.click("#gameCard .btn.primary"); await phone.waitForTimeout(300); await phone.click("#gameCard .g-actions .btn.primary"); await phone.waitForTimeout(300);
+  await desk.click("#gameCard .g-actions .btn.primary"); await desk.waitForTimeout(300);
   const noRule = await device(() => { window.QUIZ_DENIED = true; });
   await noRule.click("#signInBtn"); await noRule.waitForTimeout(1200);
   await noRule.click("#gameBtn"); await noRule.waitForTimeout(600); await answer(noRule);
   await noRule.reload(); await noRule.waitForTimeout(1500); await noRule.click("#gameBtn"); await noRule.waitForTimeout(600);
   st = { card: await cardText(noRule), sync: await noRule.textContent("#sync") };
   check("without the quiz rule published, the quiz still works and is kept on the device", /Round 2 of 5/i.test(st.card) && st.sync === "Synced", st);
+  for (let i = 0; i < 4; i++) { await answer(noRule); await noRule.click("#gameCard .btn.primary"); await noRule.waitForTimeout(300); }
+  st = await cardText(noRule);
+  check("without the scoreboard rule published, the score still shows", /Today's score/i.test(st) && /scoreboard can't be loaded/.test(st), st);
   await noRule.context().close();
 
   await phone.click("#tabAll"); await phone.dblclick('#listItems .ev >> text=Added on desktop'); await phone.waitForTimeout(900);
@@ -660,8 +706,25 @@ function check(name, ok, info) {
   await v2.reload(); await v2.waitForTimeout(1800);
   check("the choice isn't offered again after reloading", await v2.evaluate(() => document.querySelector("#startCard").hidden));
   await v2.context().close();
-  cloudServer.close();
 
+  // a signed-out visitor plays the shared logbook's quiz, then signs in from the score card to join the board
+  cloudDocs.delete("u-fraser"); cloudDocs.delete("u-fraser/quiz");
+  const v3 = await visitor();
+  await v3.click("#gameBtn"); await v3.waitForTimeout(500);
+  for (let i = 0; i < 2; i++) { await answer(v3); await v3.click("#gameCard .btn.primary"); await v3.waitForTimeout(300); }
+  st = { out: await v3.innerText("#boardMe") };
+  await v3.click("#boardMe .btn"); await v3.waitForTimeout(1800);
+  Object.assign(st, { card: await cardText(v3), name: await v3.inputValue("#boardName").catch(() => null), start: await v3.isVisible("#startCard") });
+  await v3.click("#boardMe .btn.primary"); await v3.waitForTimeout(500);
+  st.rows = await boardRows(v3);
+  await v3.click("#gameCard .g-actions .btn.primary"); await v3.waitForTimeout(300);
+  st.startAfter = await v3.isVisible("#startCard");
+  check("a visitor can sign in from the score card and add the score they just got", /Sign in to add/.test(st.out) && /Today's score/i.test(st.card) && st.name === "Fraser" && !st.start && st.startAfter && st.rows.some((r) => /Fraser \(you\)/.test(r)), st);
+  await v3.context().close();
+  cloudServer.close();
+  }
+
+  if (part("phones")) {
   // ---------------------------------------------------------------- blocked storage
   const pb = await newPage({ viewport: { width: 1200, height: 800 } }, () => { Storage.prototype.setItem = function () { throw new DOMException("blocked", "SecurityError"); }; });
   st = await pb.evaluate(() => ({ sync: document.querySelector("#sync").textContent, add: document.querySelector("#addBtn").hidden, empty: document.querySelector("#listItems").innerText.slice(0, 40) }));
@@ -698,6 +761,8 @@ function check(name, ok, info) {
     const okAll = states.every(([, o]) => o.sw === width && !o.bad.length);
     check(`${width}px phone: nothing spills past the screen edge`, okAll, states.filter(([, o]) => o.sw !== width || o.bad.length));
     await m.context().close();
+  }
+
   }
 
   check("no page errors", errors.length === 0, errors);
