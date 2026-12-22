@@ -426,6 +426,8 @@ function check(name, ok, info) {
   await qz.click("#gameCard .btn.primary"); await qz.waitForTimeout(300);
   st = await qz.evaluate(() => document.querySelector("#gameCard").innerText);
   check("after the last round the card shows today's score and each round, with no way to replay", /Today's score/i.test(st) && /out of 50,000/.test(st) && !/again/i.test(st), st);
+  st = await qz.evaluate(() => [...document.querySelectorAll("#gameCard .g-row")].map((r) => [...r.querySelectorAll(".g-split")].map((s) => [s.firstChild.textContent, s.getBoundingClientRect().top, s.getBoundingClientRect().height])));
+  check("each round's place and year are on their own lines", st.length === 5 && st.every(([a, b]) => /^Place: /.test(a[0]) && /^Year: /.test(b[0]) && b[1] >= a[1] + a[2] - 1 && a[2] < 22 && b[2] < 22), st);
   await qz.click("#gameCard .btn >> text=Back to logbook"); await qz.waitForTimeout(300);
   st = await qz.evaluate(() => ({ q: window.__chronoglobe.quiz(), timeline: getComputedStyle(document.querySelector(".timeline")).display }));
   check("leaving the quiz brings the logbook back", !st.q && st.timeline !== "none", st);
