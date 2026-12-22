@@ -1576,8 +1576,10 @@ function startCloud(user) {
   clearTimeout(cloudWait);
   Object.assign(cloud, { user, seen: false, serverSeen: false, merged: false, pending: false, offline: false, failed: false });
   lsSet(SIGNED_IN_KEY, "1");
+  if (state.game) quitQuiz();
   state.store = "cloud";
   state.events = [];
+  startQuizSync();
   if (state.loaded) eventsChanged(); else renderView();
   renderChrome();
   cloud.unsub = eventsCol().onSnapshot({ includeMetadataChanges: true }, (snap) => {
@@ -1607,6 +1609,8 @@ function stopCloud() {
   clearTimeout(cloudWait);
   lsSet(SIGNED_IN_KEY, "");
   const wasCloud = state.store === "cloud" || state.store === "connecting";
+  if (wasCloud && state.game) quitQuiz();
+  stopQuizSync();
   cloud.user = null; cloud.seen = false;
   // back to the shared logbook if there is one, otherwise this browser's own
   $("#startCard").hidden = true;
@@ -1762,6 +1766,7 @@ function renderChrome() {
   sync.textContent = t; sync.title = title;
   sync.dataset.state = state.store !== "cloud" ? state.store : cloud.failed ? "blocked" : cloud.offline && (cloud.serverSeen || !navigator.onLine) ? "offline" : !cloud.serverSeen ? "connecting" : "local";
   $("#addBtn").hidden = !canWrite();
+  renderGameBtn();
   $("#signInBtn").hidden = !(cloud.available && state.store !== "cloud" && state.store !== "connecting");
 }
 function renderStats() {
@@ -2245,9 +2250,101 @@ function onScrubStart() {
 }
 
 // ======================================================================
-// Quiz: guess where and when your logged events happened
+// Daily quiz: guess where and when your logged events happened. One quiz a day; once it's finished
+// only that day's score is shown until the next day.
 // ======================================================================
 const QUIZ_ROUNDS = 5;
+// The record: { day, ids: the day's events, results: one per answered round, done, seen: { eventId:
+// the last day it was asked } }. It's kept in this browser (one per account, plus one for signed
+// out) and, when signed in, in the account at users/<uid>/quiz/daily so it follows you between devices.
+const QUIZ_KEY = "chronoglobe:quiz:v1";
+const quizMem = new Map();   // stands in when the browser won't store it
+const quizSync = { unsub: null, ready: true, waiters: [] };
+const quizKey = () => (cloud.user ? `${QUIZ_KEY}:${cloud.user.uid}` : QUIZ_KEY);
+const quizDoc = () => cloud.db.collection("users").doc(cloud.user.uid).collection("quiz").doc("daily");
+// the local calendar day, so the quiz changes at the player's own midnight
+function dayKey(offset = 0) {
+  const d = new Date(); d.setDate(d.getDate() + offset);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function normQuiz(r) {
+  if (!r || typeof r !== "object") return null;
+  const seen = {};
+  for (const [id, d] of Object.entries(r.seen || {})) if (typeof d === "string") seen[id] = d;
+  // a day beyond tomorrow comes from a wrong clock and would block every quiz until then
+  const ok = typeof r.day === "string" && r.day <= dayKey(1) && Array.isArray(r.ids) && Array.isArray(r.results);
+  return ok ? { day: r.day, ids: r.ids.map(String), results: r.results, done: !!r.done, seen } : { day: "", ids: [], results: [], done: false, seen };
+}
+function readQuiz(key = quizKey()) {
+  let raw = quizMem.get(key);
+  if (raw == null) raw = lsGet(key);
+  try { return normQuiz(JSON.parse(raw || "null")); } catch (_) { return null; }
+}
+function keepQuiz(rec, key = quizKey()) {
+  const raw = JSON.stringify(rec);
+  if (lsSet(key, raw)) quizMem.delete(key); else quizMem.set(key, raw);
+}
+function saveQuiz(rec) {
+  keepQuiz(rec);
+  if (state.store === "cloud") pushQuiz(rec);
+  renderGameBtn();
+}
+// if the account refuses it (rules not published yet), the copy in this browser still counts
+function pushQuiz(rec) { quizDoc().set(rec).catch((err) => console.warn("Chronoglobe: the quiz isn't syncing", err && err.code)); }
+// is a's quiz further on than b's? a later day, or more rounds answered on the same day
+const quizAhead = (a, b) => a.day > b.day || (a.day === b.day && (a.done !== b.done ? a.done : a.results.length > b.results.length));
+function mergeQuiz(mine, theirs) {
+  if (!mine || !theirs) return mine || theirs;
+  const seen = Object.assign({}, theirs.seen);
+  for (const id in mine.seen) if (!seen[id] || mine.seen[id] > seen[id]) seen[id] = mine.seen[id];
+  return Object.assign({}, quizAhead(mine, theirs) ? mine : theirs, { seen });
+}
+function startQuizSync() {
+  stopQuizSync();
+  // a quiz played signed out in this browser joins the account, like events do
+  const own = readQuiz(QUIZ_KEY);
+  if (own) { keepQuiz(mergeQuiz(own, readQuiz())); quizMem.delete(QUIZ_KEY); lsSet(QUIZ_KEY, ""); }
+  quizSync.ready = false;
+  quizSync.unsub = quizDoc().onSnapshot((snap) => {
+    if (!snap.exists && snap.metadata.fromCache) return;
+    const mine = readQuiz(), theirs = snap.exists ? normQuiz(snap.data()) : null;
+    const rec = mergeQuiz(mine, theirs);
+    if (rec) keepQuiz(rec);
+    if (mine && (!theirs || quizAhead(mine, theirs) || Object.keys(mine.seen).some((id) => !theirs.seen[id] || mine.seen[id] > theirs.seen[id]))) pushQuiz(rec);
+    quizIsReady();
+    quizChanged();
+  }, (err) => { console.warn("Chronoglobe: the quiz isn't syncing", err && err.code); quizIsReady(); });
+}
+function stopQuizSync() {
+  if (quizSync.unsub) { quizSync.unsub(); quizSync.unsub = null; }
+  quizIsReady();
+}
+function quizIsReady() { quizSync.ready = true; quizSync.waiters.splice(0).forEach((f) => f()); }
+// the record changed on another device or in another tab
+function quizChanged() {
+  renderGameBtn();
+  const g = state.game, rec = readQuiz();
+  if (g && rec && rec.day === g.day && rec.results.length > g.results.length) openQuiz();
+}
+const quizDone = () => { const r = readQuiz(); return !!(r && r.done && r.day >= dayKey()); };
+function renderGameBtn() {
+  const done = quizDone();
+  $("#gameBtnLabel").textContent = done ? "Today's score" : "Daily quiz";
+  $("#gameBtn").title = done ? "See how you did today. The next quiz is tomorrow." : "Guess where and when your events happened. A new quiz every day.";
+}
+// The day's events: never asked first, then those asked longest ago, in an order that's fixed for the
+// day so two devices starting separately get the same quiz.
+function pickQuiz(day, seen) {
+  const mix = (str) => {
+    let x = 2166136261;
+    for (let i = 0; i < str.length; i++) x = Math.imul(x ^ str.charCodeAt(i), 16777619);
+    x = Math.imul(x ^ (x >>> 16), 2246822507); x = Math.imul(x ^ (x >>> 13), 3266489909);
+    return (x ^ (x >>> 16)) >>> 0;
+  };
+  return state.events.map((e) => ({ id: e.id, last: seen[e.id] || "", k: mix(`${day}:${e.id}`) }))
+    .sort((a, b) => (a.last < b.last ? -1 : a.last > b.last ? 1 : a.k - b.k || (a.id < b.id ? -1 : 1)))
+    .slice(0, QUIZ_ROUNDS).map((x) => x.id);
+}
 // Both halves fall off gently for near misses and reach exactly 0 at a limit: (1 - off/limit)²
 const falloff = (off, limit) => Math.round(5000 * Math.pow(Math.max(0, 1 - off / limit), 2));
 // up to 5,000 for the place: 100 km ≈ 4,800, 500 km ≈ 4,050, 1,000 km ≈ 3,200, 2,000 km ≈ 1,800,
@@ -2257,14 +2354,37 @@ const placePoints = (km) => falloff(km, 5000);
 // the event's age (62 years for 1977, about 680 for 480 BC)
 const timePoints = (off, year) => falloff(off, 50 + 0.25 * Math.max(0, NOW_YEAR - year));
 const fmtNum = (n) => n.toLocaleString("en");
-function startQuiz() {
-  if (!state.events.length) { toast("Add a few events first, then the quiz can test you on them."); return; }
+let quizOpening = false;
+async function startQuiz() {
+  if (quizOpening) return;
+  // signed in: hear from the account first, in case today's quiz was played on another device
+  if (!quizSync.ready) {
+    quizOpening = true;
+    await new Promise((r) => { quizSync.waiters.push(r); setTimeout(r, 3000); });
+    quizOpening = false;
+  }
+  openQuiz();
+}
+function openQuiz() {
+  let rec = readQuiz();
+  if (!rec || rec.day < dayKey()) rec = { day: dayKey(), ids: [], results: [], done: false, seen: rec ? rec.seen : {} };
+  if (!rec.done) {
+    if (!state.events.length) {
+      const loading = state.store === "connecting" || ((state.store === "cloud" || state.store === "showcase") && !cloud.seen);
+      toast(loading ? "Your events are still loading. Try again in a moment." : "Add a few events first, then the quiz can test you on them.");
+      if (state.game) quitQuiz();
+      return;
+    }
+    // drop unanswered events that have been deleted since the quiz was set
+    rec.ids = rec.ids.filter((id, i) => i < rec.results.length || byId(id));
+    if (!rec.ids.length) rec.ids = pickQuiz(rec.day, rec.seen);
+    rec.done = rec.results.length >= rec.ids.length;
+    saveQuiz(rec);
+  }
   stopPlay();
   if (state.view === "form") closeForm();
   closeDetail();
-  const pool = state.events.slice();
-  for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
-  state.game = { pool: pool.slice(0, Math.min(QUIZ_ROUNDS, pool.length)), round: 0, results: [], guess: null, revealed: false };
+  state.game = { day: rec.day, pool: rec.ids.map((id) => byId(id) || null), round: rec.results.length, results: rec.results.slice(), guess: null, revealed: false };
   document.body.classList.add("gaming");
   hideTip();
   const v = globe.getView();
@@ -2296,9 +2416,17 @@ function submitGuess() {
   }
   const km = Math.round(d3.geoDistance([g.guess.lng, g.guess.lat], [e.lng, e.lat]) * 6371);
   const off = Math.abs(y - e.year);
-  const r = { e, guessYear: y, km, off, place: placePoints(km), time: timePoints(off, e.year) };
+  const r = { id: e.id, title: e.title, guessYear: y, km, off, place: placePoints(km), time: timePoints(off, e.year) };
   r.total = r.place + r.time;
   g.results.push(r);
+  // an answer counts at once, so reloading or leaving can't undo it
+  const rec = readQuiz();
+  if (rec && rec.day === g.day) {
+    rec.results = g.results.slice();
+    rec.done = g.results.length >= g.pool.length;
+    rec.seen[e.id] = g.day;
+    saveQuiz(rec);
+  }
   g.revealed = true;
   renderQuiz();   // first, so the result tag can be measured
   frameReveal();
@@ -2311,6 +2439,14 @@ function popRect(side, ax, ay, tw, th) {
   if (side === "below") return [ax - tw / 2, ay + POP_GAP, ax + tw / 2, ay + POP_GAP + th];
   if (side === "left") return [ax - POP_GAP - tw, ay - th / 2, ax - POP_GAP, ay + th / 2];
   return [ax + POP_GAP, ay - th / 2, ax + POP_GAP + tw, ay + th / 2];
+}
+// slide a tag along the edge it's attached by (sideways above or below the pin, up or down beside it)
+// so it lines up with an area; the arrow still points at the pin
+function slide(r, side, area) {
+  const i = side === "above" || side === "below" ? 0 : 1;
+  const a = area[i] - r[i], b = area[i + 2] - r[i + 2], d = clamp(0, Math.min(a, b), Math.max(a, b));
+  const out = r.slice(); out[i] += d; out[i + 2] += d;
+  return out;
 }
 // the two sides that face away from the guess: one up or down, one left or right
 const awaySides = (gx, gy, ax, ay) => [ay <= gy ? "above" : "below", ax >= gx ? "right" : "left"];
@@ -2327,13 +2463,15 @@ function frameReveal() {
   const g = state.game, e = g.pool[g.round];
   const a = [g.guess.lng, g.guess.lat], b = [e.lng, e.lat], mid = d3.geoInterpolate(a, b)(0.5);
   const { W, H, R } = globe.getSize(), [tw, th] = popSize(), free = freeArea();
-  const fw = (free[2] - free[0]) * 0.9, fh = (free[3] - free[1]) * 0.9;
+  const fw = Math.min(free[2] - free[0], Math.max(tw, (free[2] - free[0]) * 0.9)), fh = (free[3] - free[1]) * 0.9;
   const proj = d3.geoOrthographic().translate([W / 2, H / 2]);
   // the box around both pins and the tag on a given side, at a given zoom and centre
   const box = (z, side, c = mid) => {
     proj.rotate([-c[0], -c[1]]).scale(R * z);
-    const [gx, gy] = proj(a), [ax, ay] = proj(b), t = popRect(side, ax, ay, tw, th), m = 36;
-    return [Math.min(gx - m, ax - m, t[0]), Math.min(gy - m, ay - m, t[1]), Math.max(gx + m, ax + m, t[2]), Math.max(gy + m, ay + m, t[3])];
+    const [gx, gy] = proj(a), [ax, ay] = proj(b), m = 36;
+    const pins = [Math.min(gx, ax) - m, Math.min(gy, ay) - m, Math.max(gx, ax) + m, Math.max(gy, ay) + m];
+    const t = slide(popRect(side, ax, ay, tw, th), side, pins);
+    return [Math.min(pins[0], t[0]), Math.min(pins[1], t[1]), Math.max(pins[2], t[2]), Math.max(pins[3], t[3])];
   };
   const fits = (bx) => bx[2] - bx[0] <= fw && bx[3] - bx[1] <= fh;
   proj.rotate([-mid[0], -mid[1]]).scale(R);
@@ -2373,16 +2511,18 @@ function renderQuiz() {
   const n = g.pool.length;
   if (g.round >= n) {
     const total = g.results.reduce((s, r) => s + r.total, 0);
+    const today = g.day >= dayKey();
+    const [yy, mm, dd] = g.day.split("-").map(Number);
     card.replaceChildren(
-      h("span", { class: "g-round", text: "Final score" }),
+      h("span", { class: "g-round", text: `${today ? "Today's score" : "Your score"} · ${new Date(yy, mm - 1, dd).toLocaleDateString("en-GB", { day: "numeric", month: "long" })}` }),
       h("span", { class: "g-score", text: `${fmtNum(total)}` }),
       h("p", { class: "g-hint", text: `out of ${fmtNum(n * 10000)}` }),
       h("div", { class: "g-rows" }, g.results.map((r) => h("div", { class: "g-row" },
-        h("span", null, h("span", { text: r.e.title }), h("span", { class: "g-split", text: `${fmtNum(r.km)} km, ${yrs(r.off)} out · Place ${fmtNum(r.place)} · Time ${fmtNum(r.time)}` })),
+        h("span", null, h("span", { text: r.title }), h("span", { class: "g-split", text: `${fmtNum(r.km)} km, ${yrs(r.off)} out · Place ${fmtNum(r.place)} · Time ${fmtNum(r.time)}` })),
         h("b", { text: fmtNum(r.total) })))),
+      h("p", { class: "g-hint", text: today ? "The next quiz is tomorrow." : "A new daily quiz is ready." }),
       h("div", { class: "g-actions" },
-        h("button", { class: "btn primary", type: "button", text: "Play again", onclick: startQuiz }),
-        h("button", { class: "btn", type: "button", text: "Back to logbook", onclick: quitQuiz })));
+        h("button", { class: "btn primary", type: "button", text: "Back to logbook", onclick: quitQuiz })));
     pop.hidden = true;
     return;
   }
@@ -2394,7 +2534,7 @@ function renderQuiz() {
     g.revealed ? null : h("p", { class: "g-hint", text: g.guess ? "Enter the year, or click the globe again to move your pin." : "Where did it happen? Click the globe." }),
     h("div", { class: "g-actions" },
       g.revealed ? h("button", { class: "btn primary", type: "button", text: last ? "See your score" : "Next round", onclick: nextRound }) : null,
-      h("button", { class: "btn ghost", type: "button", text: "Quit", onclick: quitQuiz }))].filter(Boolean));
+      g.revealed && last ? null : h("button", { class: "btn ghost", type: "button", text: "Finish later", onclick: quitQuiz }))].filter(Boolean));
   if (!g.guess) { pop.hidden = true; return; }
   pop.hidden = false;
   if (!g.revealed) {
@@ -2425,29 +2565,40 @@ function positionGamePop() {
   const visible = globe.angleTo(p.lng, p.lat) < HALF_PI - 0.01;
   pop.style.visibility = visible ? "visible" : "hidden";
   if (!visible) return;
-  const [x, y] = globe.project(p.lng, p.lat);
-  pop.style.left = x + "px"; pop.style.top = y + "px";
-  let side = "above";
+  const [x, y] = globe.project(p.lng, p.lat), [tw, th] = popSize(), free = freeArea();
+  let line = [], options = ["above", "below"];
   if (g.revealed && g.guess) {
-    // keep the tag off the line: pick a side facing away from the guess that fits on screen and
-    // doesn't touch the drawn line, keeping the current side while it still works
-    const [gx, gy] = globe.project(g.guess.lng, g.guess.lat), [tw, th] = popSize(), free = freeArea();
-    const line = d3.range(0, 1.0001, 1 / 24).map(d3.geoInterpolate([g.guess.lng, g.guess.lat], [p.lng, p.lat]))
+    // keep the tag off the line: prefer the side it's on, then the sides facing away from the guess
+    const from = [g.guess.lng, g.guess.lat], [gx, gy] = globe.project(from[0], from[1]);
+    line = d3.range(0, 1.0001, 1 / 24).map(d3.geoInterpolate(from, [p.lng, p.lat]))
       .filter((q) => globe.angleTo(q[0], q[1]) < HALF_PI).map((q) => globe.project(q[0], q[1]));
-    const ok = (sd) => {
-      const r = popRect(sd, x, y, tw, th);
-      if (r[0] < free[0] - POP_MARGIN || r[2] > free[2] + POP_MARGIN || r[1] < free[1] - POP_MARGIN || r[3] > free[3] + POP_MARGIN) return false;
-      return !line.some(([lx, ly]) => lx > r[0] - 6 && lx < r[2] + 6 && ly > r[1] - 6 && ly < r[3] + 6);
-    };
-    const options = awaySides(gx, gy, x, y);
-    for (const sd of ["above", "below", "left", "right"]) if (!options.includes(sd)) options.push(sd);
-    if (g.side && options.includes(g.side)) options.unshift(g.side);
-    side = options.find(ok) || options[0];
-    g.side = side;
+    options = [...new Set([g.side, ...awaySides(gx, gy, x, y), "above", "below", "left", "right"].filter(Boolean))];
   }
+  const hits = (r) => line.filter(([lx, ly]) => lx > r[0] - 6 && lx < r[2] + 6 && ly > r[1] - 6 && ly < r[3] + 6).length;
+  let side = null, r = null;
+  for (const sd of options) {
+    const t = slide(popRect(sd, x, y, tw, th), sd, free), i = sd === "above" || sd === "below" ? 0 : 1;
+    const inside = t[0] >= free[0] - 1 && t[2] <= free[2] + 1 && t[1] >= free[1] - 1 && t[3] <= free[3] + 1;
+    const reaches = [x, y][i] >= t[i] + 14 && [x, y][i] <= t[i + 2] - 14;   // the arrow still meets the pin
+    if (inside && reaches && !hits(t)) { side = sd; r = t; break; }
+  }
+  if (side) { if (g.revealed) g.side = side; }
+  else {
+    // no room beside the pin: dock at the foot or the top of the free area, whichever is clearer of the line
+    const cx = (free[0] + free[2]) / 2, foot = free[3] - 44;   // above the zoom buttons
+    const at = (top) => [cx - tw / 2, top, cx + tw / 2, top + th];
+    const low = at(Math.max(free[1], foot - th)), high = at(free[1]);
+    side = "docked"; r = hits(high) < hits(low) ? high : low;
+  }
+  pop.style.left = r[0] + "px"; pop.style.top = r[1] + "px";
+  pop.style.setProperty("--at", (side === "left" || side === "right" ? y - r[1] : x - r[0]) + "px");
   if (pop.dataset.side !== side) pop.dataset.side = side;
 }
 $("#gameBtn").addEventListener("click", startQuiz);
+window.addEventListener("storage", (ev) => { if (ev.key === quizKey()) quizChanged(); });
+// a page left open overnight offers the new day's quiz
+setInterval(renderGameBtn, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) renderGameBtn(); });
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && state.game) quitQuiz(); });
 
 // ---------- toast

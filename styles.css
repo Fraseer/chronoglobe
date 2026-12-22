@@ -314,16 +314,14 @@ body.gaming .stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: 
 .game-card .g-row b { font-family: var(--font-mono); font-weight: 500; font-variant-numeric: tabular-nums; }
 .game-card .g-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 2px; }
 .game-pop {
-  position: absolute; z-index: 6; left: 0; top: 0; transform: translate(-50%, calc(-100% - 18px)); width: max-content; min-width: 230px; max-width: min(300px, calc(100vw - 32px));
+  position: absolute; z-index: 6; left: 0; top: 0; width: max-content; min-width: 230px; max-width: min(300px, calc(100vw - 32px));
   background: var(--raised); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 8px 24px rgba(40, 30, 10, .18); padding: 10px 12px; display: grid; gap: 8px;
 }
-.game-pop::after { content: ""; position: absolute; left: 50%; bottom: -7px; width: 12px; height: 12px; background: var(--raised); border-right: 1px solid var(--line-2); border-bottom: 1px solid var(--line-2); transform: translateX(-50%) rotate(45deg); }
-.game-pop[data-side="below"] { transform: translate(-50%, 18px); }
+.game-pop::after { content: ""; position: absolute; left: var(--at, 50%); bottom: -7px; width: 12px; height: 12px; background: var(--raised); border-right: 1px solid var(--line-2); border-bottom: 1px solid var(--line-2); transform: translateX(-50%) rotate(45deg); }
 .game-pop[data-side="below"]::after { bottom: auto; top: -7px; transform: translateX(-50%) rotate(225deg); }
-.game-pop[data-side="left"] { transform: translate(calc(-100% - 18px), -50%); }
-.game-pop[data-side="left"]::after { left: auto; right: -7px; bottom: auto; top: 50%; transform: translateY(-50%) rotate(-45deg); }
-.game-pop[data-side="right"] { transform: translate(18px, -50%); }
-.game-pop[data-side="right"]::after { left: -7px; bottom: auto; top: 50%; transform: translateY(-50%) rotate(135deg); }
+.game-pop[data-side="left"]::after { left: auto; right: -7px; bottom: auto; top: var(--at, 50%); transform: translateY(-50%) rotate(-45deg); }
+.game-pop[data-side="right"]::after { left: -7px; bottom: auto; top: var(--at, 50%); transform: translateY(-50%) rotate(135deg); }
+.game-pop[data-side="docked"]::after { display: none; }
 .game-pop .g-lbl { font-size: 12px; font-weight: 600; color: var(--ink-2); }
 .game-pop .g-in { display: grid; grid-template-columns: minmax(0, 1fr) 5.4rem auto; gap: 6px; }
 .game-pop input, .game-pop select { border: 1px solid var(--field-edge); border-radius: 6px; background: var(--raised); padding: 6px 8px; font-size: 14px; min-width: 0; }

@@ -22,7 +22,13 @@ function mockFirebase(cloudUrl) {
     id,
     set: (data) => call("POST", { op: "set", uid, id, data }).then(poke),
     delete: () => call("POST", { op: "delete", uid, id }).then(poke),
+    onSnapshot: (next) => eventsOf(uid).onSnapshot((snap) => {
+      const d = snap.docs.find((x) => x.id === id);
+      next({ exists: !!d, data: () => d && d.data(), metadata: snap.metadata });
+    }),
   });
+  // what Firestore does while the quiz rule isn't published
+  const denied = { onSnapshot: (next, error) => { setTimeout(() => error({ code: "permission-denied" }), 10); return () => {}; }, set: () => Promise.reject({ code: "permission-denied" }) };
   const eventsOf = (uid) => ({
     doc: (id) => docRef(uid, id),
     get: () => call("GET", null, "?uid=" + encodeURIComponent(uid)).then((rows) => ({ docs: rows.map((r) => ({ id: r.id, data: () => r.data })) })),
@@ -54,7 +60,7 @@ function mockFirebase(cloudUrl) {
   authFn.GoogleAuthProvider = GoogleAuthProvider;
   const db = {
     enablePersistence: () => Promise.resolve(),
-    collection: () => ({ doc: (uid) => ({ collection: () => eventsOf(uid) }) }),
+    collection: () => ({ doc: (uid) => ({ collection: (name) => (name === "events" ? eventsOf(uid) : window.QUIZ_DENIED ? { doc: () => denied } : eventsOf(uid + "/" + name)) }) }),
     batch() { const ops = []; return { set(ref, data) { ops.push(() => ref.set(data)); return this; }, async commit() { for (const op of ops) await op(); } }; },
   };
   window.firebase = { apps: [], initializeApp(cfg) { this.apps.push(cfg); }, auth: authFn, firestore: () => db };
@@ -367,7 +373,7 @@ function check(name, ok, info) {
   const qz = await newPage({ viewport: { width: 1300, height: 860 } });
   await qz.click("#gameBtn"); await qz.waitForTimeout(1500);
   st = await qz.evaluate(() => ({ q: window.__chronoglobe.quiz(), card: document.querySelector("#gameCard").innerText, timeline: getComputedStyle(document.querySelector(".timeline")).display, panel: getComputedStyle(document.querySelector(".panel")).display }));
-  check("Quiz me starts a round showing only the event's title, with the timeline and lists hidden", st.q && st.q.rounds === 6 - 1 && st.card.includes(st.q.e.title) && st.timeline === "none" && st.panel === "none", { ...st, card: st.card.slice(0, 80) });
+  check("Daily quiz starts a round showing only the event's title, with the timeline and lists hidden", st.q && st.q.rounds === 6 - 1 && st.card.includes(st.q.e.title) && st.timeline === "none" && st.panel === "none", { ...st, card: st.card.slice(0, 80) });
   // aim at the real spot: turn the globe there, then click the centre
   const qe = st.q.e;
   await qz.evaluate(({ lng, lat }) => window.__chronoglobe.flyTo(lng, lat), { lng: qe.lng, lat: qe.lat }); await qz.waitForTimeout(1800);
@@ -403,10 +409,58 @@ function check(name, ok, info) {
   }
   await qz.click("#gameCard .btn.primary"); await qz.waitForTimeout(300);
   st = await qz.evaluate(() => document.querySelector("#gameCard").innerText);
-  check("after the last round the card shows the final score and each round", /Final score/i.test(st) && /out of 50,000/.test(st), st.slice(0, 120));
+  check("after the last round the card shows today's score and each round, with no way to replay", /Today's score/i.test(st) && /out of 50,000/.test(st) && !/again/i.test(st), st);
   await qz.click("#gameCard .btn >> text=Back to logbook"); await qz.waitForTimeout(300);
   st = await qz.evaluate(() => ({ q: window.__chronoglobe.quiz(), timeline: getComputedStyle(document.querySelector(".timeline")).display }));
   check("leaving the quiz brings the logbook back", !st.q && st.timeline !== "none", st);
+  const quizRec = (pg, key = "chronoglobe:quiz:v1") => pg.evaluate((k) => JSON.parse(localStorage.getItem(k) || "null"), key);
+  const answer = async (pg) => {
+    const b = await pg.locator("#globe").boundingBox();
+    await pg.mouse.click(b.x + b.width / 2, b.y + b.height / 2); await pg.waitForTimeout(200);
+    await pg.fill("#gYear", "1500"); await pg.click("#gamePop .btn.primary"); await pg.waitForTimeout(300);
+  };
+  const cardText = (pg) => pg.evaluate(() => (document.querySelector("#gameCard").hidden ? "" : document.querySelector("#gameCard").innerText));
+  const day1 = await quizRec(qz);
+  await qz.reload(); await qz.waitForTimeout(1200);
+  st = { btn: await qz.innerText("#gameBtn") };
+  await qz.click("#gameBtn"); await qz.waitForTimeout(500);
+  st.card = await cardText(qz);
+  check("once finished, the button only shows today's score, also after a reload", st.btn.trim() === "Today's score" && /Today's score/i.test(st.card) && !/Round/.test(st.card), st);
+  // on a small phone the result tag stays on screen and clear of the card and its button, near or far
+  const small = await newPage({ viewport: { width: 360, height: 640 } }, () => {
+    if (!localStorage.getItem("chronoglobe:events:v1")) localStorage.setItem("chronoglobe:events:v1", JSON.stringify([[51, 0], [-33, 151], [40, -74], [30, 31], [35, 139]].map(([lat, lng], i) => ({ id: "q" + i, title: "A fairly long event title number " + i, year: 1000 + i * 100, lat, lng, place: "Somewhere, Far away", category: "culture", description: "A long description of what happened. ".repeat(8), createdAt: i + 1 }))));
+  });
+  await small.click("#gameBtn"); await small.waitForTimeout(500);
+  const spots = [];
+  for (const off of [[2, 2], [12, -8], [0, 40], [-60, 0], [90, -10]]) {
+    const q = await small.evaluate(([dx, dy]) => { const e = window.__chronoglobe.quiz().e, t = [e.lng + dx, Math.max(-60, Math.min(60, e.lat + dy))]; window.__chronoglobe.flyTo(t[0], t[1]); return t; }, off);
+    await small.waitForTimeout(1600);
+    const b = await small.locator("#globe").boundingBox(), c = await small.evaluate(([x, y]) => window.__chronoglobe.project(x, y), q);
+    await small.mouse.click(b.x + c[0], b.y + Math.max(c[1], 260)); await small.waitForTimeout(200);
+    await small.fill("#gYear", "1500"); await small.press("#gYear", "Enter"); await small.waitForTimeout(1900);
+    spots.push(await small.evaluate(() => {
+      const c = document.querySelector("#gameCard").getBoundingClientRect(), p = document.querySelector("#gamePop").getBoundingClientRect(), w = document.querySelector("#globe").getBoundingClientRect();
+      const q = window.__chronoglobe.quiz(), P = window.__chronoglobe.project;
+      const hit = d3.range(0, 1.0001, 1 / 40).map(d3.geoInterpolate([q.guess.lng, q.guess.lat], [q.e.lng, q.e.lat])).map((k) => P(k[0], k[1])).filter(([x, y]) => x + w.left > p.left && x + w.left < p.right && y + w.top > p.top && y + w.top < p.bottom).length;
+      return { side: document.querySelector("#gamePop").dataset.side, ok: p.left >= 0 && p.right <= 360 && p.top >= c.bottom && p.bottom <= w.bottom, hit };
+    }));
+    await small.click("#gameCard .btn.primary", { timeout: 3000 }); await small.waitForTimeout(300);
+  }
+  check("on a small phone the result tag stays on screen, below the card and off the line", spots.length === 5 && spots.every((x) => x.ok && !x.hit), spots);
+  await small.context().close();
+  // the next day: 6 events, 5 asked, so the unasked one comes up plus four repeats
+  await qz.evaluate(() => { const k = "chronoglobe:quiz:v1", r = JSON.parse(localStorage.getItem(k)); r.day = "2020-01-01"; for (const id in r.seen) r.seen[id] = "2020-01-01"; localStorage.setItem(k, JSON.stringify(r)); });
+  await qz.reload(); await qz.waitForTimeout(1200);
+  st = { btn: (await qz.innerText("#gameBtn")).trim() };
+  await qz.click("#gameBtn"); await qz.waitForTimeout(800);
+  const day2 = await quizRec(qz);
+  st = { ...st, day1: day1.ids, day2: day2.ids };
+  check("a new day brings a new quiz that starts with the event not asked yet", st.btn === "Daily quiz" && day2.ids.length === 5 && !day1.ids.includes(day2.ids[0]) && day2.results.length === 0, st);
+  await answer(qz);
+  await qz.reload(); await qz.waitForTimeout(1200);
+  await qz.click("#gameBtn"); await qz.waitForTimeout(500);
+  st = { card: await cardText(qz), rec: await quizRec(qz) };
+  check("leaving part-way picks up at the next round with the answer kept", /Round 2 of 5/i.test(st.card) && st.rec.results.length === 1 && st.rec.ids.join() === day2.ids.join(), st);
   await qz.context().close();
 
   // ---------------------------------------------------------------- idle spin after a minute
@@ -514,6 +568,27 @@ function check(name, ok, info) {
   check("a second device's example events don't join an account that already has events", inCloud().filter((t) => t === "Star Wars opens in cinemas").length === 1, inCloud());
   await desk.waitForTimeout(800);
   check("the first device picks up the second device's event without reloading", (await count(desk)) === "8");
+
+  // the daily quiz follows the account
+  await desk.click("#gameBtn"); await desk.waitForTimeout(600);
+  await answer(desk); await desk.click("#gameCard .btn.primary"); await desk.waitForTimeout(300); await answer(desk);
+  await desk.click("#gameCard .btn.ghost"); await phone.waitForTimeout(700);
+  await phone.click("#gameBtn"); await phone.waitForTimeout(600);
+  st = await cardText(phone);
+  check("a quiz started on one device carries on where it was on another", /Round 3 of 5/i.test(st), st);
+  for (let i = 0; i < 3; i++) { await answer(phone); await phone.click("#gameCard .btn.primary"); await phone.waitForTimeout(300); }
+  st = { phone: await cardText(phone) };
+  await phone.click("#gameCard .btn.primary"); await desk.waitForTimeout(700);
+  st.btn = (await desk.innerText("#gameBtn")).trim(); await desk.click("#gameBtn"); await desk.waitForTimeout(500); st.desk = await cardText(desk);
+  check("finishing it on one device shows the same score on the other", st.btn === "Today's score" && st.desk === st.phone && /Today's score/i.test(st.desk), st);
+  await desk.click("#gameCard .btn.primary"); await desk.waitForTimeout(300);
+  const noRule = await device(() => { window.QUIZ_DENIED = true; });
+  await noRule.click("#signInBtn"); await noRule.waitForTimeout(1200);
+  await noRule.click("#gameBtn"); await noRule.waitForTimeout(600); await answer(noRule);
+  await noRule.reload(); await noRule.waitForTimeout(1500); await noRule.click("#gameBtn"); await noRule.waitForTimeout(600);
+  st = { card: await cardText(noRule), sync: await noRule.textContent("#sync") };
+  check("without the quiz rule published, the quiz still works and is kept on the device", /Round 2 of 5/i.test(st.card) && st.sync === "Synced", st);
+  await noRule.context().close();
 
   await phone.click("#tabAll"); await phone.dblclick('#listItems .ev >> text=Added on desktop'); await phone.waitForTimeout(900);
   await phone.click("#detailView .btn.danger"); await phone.click("#detailView .btn.danger-solid"); await phone.waitForTimeout(800);

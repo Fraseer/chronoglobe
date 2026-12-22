@@ -12,6 +12,24 @@ service cloud.firestore {
         && validEvent(request.resource.data, eventId);
     }
 
+    // the daily quiz: today's events and answers, and which events have been asked before.
+    // Private to the account, the shared logbook's owner included.
+    match /users/{uid}/quiz/daily {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && validQuiz(request.resource.data);
+    }
+
+    function validQuiz(q) {
+      return q.keys().hasOnly(['day', 'ids', 'results', 'done', 'seen'])
+        && q.keys().hasAll(['day', 'ids', 'results', 'done', 'seen'])
+        && q.day is string && q.day.size() <= 10
+        && q.ids is list && q.ids.size() <= 5
+        && q.results is list && q.results.size() <= 5
+        && q.done is bool
+        && q.seen is map && q.seen.size() <= 10000;
+    }
+
     function validEvent(e, eventId) {
       return e.keys().hasOnly(['id', 'title', 'year', 'month', 'day', 'place', 'lat', 'lng',
                                'category', 'description', 'example', 'createdAt', 'updatedAt'])
