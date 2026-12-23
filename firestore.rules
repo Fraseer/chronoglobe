@@ -21,8 +21,9 @@ service cloud.firestore {
     }
 
     function validQuiz(q) {
-      return q.keys().hasOnly(['day', 'ids', 'results', 'done', 'name', 'history'])
-        && q.keys().hasAll(['day', 'ids', 'results', 'done'])
+      return q.keys().hasOnly(['v', 'day', 'ids', 'results', 'done', 'name', 'history'])
+        && q.keys().hasAll(['v', 'day', 'ids', 'results', 'done'])
+        && q.v == 2   // scores out of 200 an event; refuses pages still running the old scoring
         && q.day is string && q.day.size() <= 10
         && q.ids is list && q.ids.size() <= 5
         && q.results is list && q.results.size() <= 5
@@ -47,7 +48,7 @@ service cloud.firestore {
         && s.keys().hasAll(['name', 'score', 'rounds', 'at'])
         && s.name is string && s.name.size() >= 1 && s.name.size() <= 40
         && s.rounds is int && s.rounds >= 1 && s.rounds <= 5
-        && s.score is int && s.score >= 0 && s.score <= 10000 * s.rounds
+        && s.score is int && s.score >= 0 && s.score <= 200 * s.rounds
         && s.at is number;
     }
 

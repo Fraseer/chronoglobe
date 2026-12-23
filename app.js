@@ -2260,7 +2260,9 @@ const QUIZ_ROUNDS = 5;
 // The record: { day, ids: the day's events, results: one per answered round, done, name: what the
 // scoreboard calls you, history: { day: { score, rounds } } for every finished quiz }. It's kept in this browser (one per account, plus one for signed out) and,
 // when signed in, in the account at users/<uid>/quiz/daily so it follows you between devices.
-const QUIZ_KEY = "chronoglobe:quiz:v1";
+// Version 2 scores each event out of 200. Version 1 used 10,000 and is converted when it's read; it
+// had its own storage key, so a page still running the old version can't overwrite the new record.
+const QUIZ_VERSION = 2, QUIZ_KEY = "chronoglobe:quiz:v2", OLD_QUIZ_KEY = "chronoglobe:quiz:v1";
 const quizMem = new Map();   // stands in when the browser won't store it
 const quizSync = { unsub: null, ready: true, waiters: [], reopen: false };
 const quizKey = () => (cloud.user ? `${QUIZ_KEY}:${cloud.user.uid}` : QUIZ_KEY);
@@ -2272,14 +2274,16 @@ function dayKey(offset = 0) {
 }
 function normQuiz(r) {
   if (!r || typeof r !== "object") return null;
-  // a day beyond tomorrow comes from a wrong clock and would block every quiz until then
+  const scale = (n) => (r.v === QUIZ_VERSION ? n : Math.round(n / 50));
   const history = {};
   for (const [d, x] of Object.entries(r.history || {})) {
-    if (/^\d{4}-\d\d-\d\d$/.test(d) && x && Number.isFinite(x.score) && x.rounds >= 1) history[d] = { score: x.score, rounds: x.rounds };
+    if (/^\d{4}-\d\d-\d\d$/.test(d) && x && Number.isFinite(x.score) && x.rounds >= 1) history[d] = { score: scale(x.score), rounds: x.rounds };
   }
   const extra = typeof r.name === "string" ? { history, name: cleanName(r.name) } : { history };
-  const ok = typeof r.day === "string" && r.day <= dayKey(1) && Array.isArray(r.ids) && Array.isArray(r.results);
-  return ok ? logScore({ day: r.day, ids: r.ids.map(String), results: r.results, done: !!r.done, ...extra }) : { day: "", ids: [], results: [], done: false, ...extra };
+  const results = !Array.isArray(r.results) ? null : r.results.map((x) => { const place = scale(x.place), time = scale(x.time); return Object.assign({}, x, { place, time, total: place + time }); });
+  // a day beyond tomorrow comes from a wrong clock and would block every quiz until then
+  const ok = typeof r.day === "string" && r.day <= dayKey(1) && Array.isArray(r.ids) && results;
+  return ok ? logScore({ v: QUIZ_VERSION, day: r.day, ids: r.ids.map(String), results, done: !!r.done, ...extra }) : { v: QUIZ_VERSION, day: "", ids: [], results: [], done: false, ...extra };
 }
 // a finished quiz goes into the history, which is all that's left of it once the next one starts
 function logScore(rec) {
@@ -2289,6 +2293,7 @@ function logScore(rec) {
 function readQuiz(key = quizKey()) {
   let raw = quizMem.get(key);
   if (raw == null) raw = lsGet(key);
+  if (raw == null) raw = lsGet(key.replace(QUIZ_KEY, OLD_QUIZ_KEY));
   try { return normQuiz(JSON.parse(raw || "null")); } catch (_) { return null; }
 }
 function keepQuiz(rec, key = quizKey()) {
@@ -2473,11 +2478,11 @@ function pickQuiz(day, events) {
   return picked.map((e) => e.id);
 }
 // Both halves fall off gently for near misses and reach exactly 0 at a limit: (1 - off/limit)²
-const falloff = (off, limit) => Math.round(5000 * Math.pow(Math.max(0, 1 - off / limit), 2));
-// up to 5,000 for the place: 100 km ≈ 4,800, 500 km ≈ 4,050, 1,000 km ≈ 3,200, 2,000 km ≈ 1,800,
-// 3,500 km ≈ 450, 5,000 km or more = 0
+const falloff = (off, limit) => Math.round(100 * Math.pow(Math.max(0, 1 - off / limit), 2));
+// up to 100 for the place: 100 km = 96, 500 km = 81, 1,000 km = 64, 2,000 km = 36, 3,500 km = 9,
+// 5,000 km or more = 0
 const placePoints = (km) => falloff(km, 5000);
-// up to 5,000 for the year, with more leeway the longer ago it was: the limit is 50 years + 25% of
+// up to 100 for the year, with more leeway the longer ago it was: the limit is 50 years + 25% of
 // the event's age (62 years for 1977, about 680 for 480 BC)
 const timePoints = (off, year) => falloff(off, 50 + 0.25 * Math.max(0, NOW_YEAR - year));
 const fmtNum = (n) => n.toLocaleString("en");
@@ -2503,7 +2508,7 @@ async function startQuiz() {
 }
 function openQuiz() {
   let rec = readQuiz();
-  if (!rec || rec.day < dayKey()) rec = { day: dayKey(), ids: [], results: [], done: false, history: rec ? rec.history : {}, ...(rec && rec.name != null ? { name: rec.name } : {}) };
+  if (!rec || rec.day < dayKey()) rec = { v: QUIZ_VERSION, day: dayKey(), ids: [], results: [], done: false, history: rec ? rec.history : {}, ...(rec && rec.name != null ? { name: rec.name } : {}) };
   if (!rec.done) {
     // drop unanswered events that have been deleted since the quiz was set
     rec.ids = rec.ids.filter((id, i) => i < rec.results.length || quizEvent(id));
@@ -2655,7 +2660,7 @@ function renderQuiz() {
     card.replaceChildren(
       h("span", { class: "g-round", text: `${today ? "Today's score" : "Your score"} · ${fmtDay(g.day)}` }),
       h("span", { class: "g-score", text: `${fmtNum(total)}` }),
-      h("p", { class: "g-hint", text: `out of ${fmtNum(n * 10000)}` }),
+      h("p", { class: "g-hint", text: `out of ${fmtNum(n * 200)}` }),
       h("div", { class: "g-scroll" },
       cloud.db ? h("section", { class: "g-board", "aria-label": "Scoreboard" }, h("h3", { class: "g-sub", text: "Scoreboard" }), h("div", { id: "boardList", "aria-live": "polite" }), h("div", { id: "boardMe" })) : null,
       h("h3", { class: "g-sub", text: "Your rounds" }),
@@ -2698,7 +2703,7 @@ function renderQuiz() {
     pop.replaceChildren(
       h("p", { class: "g-res" }, h("b", { text: fmtDate(e) }), e.place ? ` · ${e.place}` : ""),
       h("p", { class: "g-res" }, `You guessed ${fmtYear(r.guessYear)}: `, h("b", { text: `${fmtNum(r.km)} km away` }), " and ", h("b", { text: r.off ? `${yrs(r.off)} out` : "the exact year" }), "."),
-      h("div", { class: "g-pts" }, h("span", { text: `Place ${fmtNum(r.place)}` }), h("span", { text: `Time ${fmtNum(r.time)}` }), h("strong", { text: fmtNum(r.total) })));
+      h("div", { class: "g-pts" }, h("span", { text: `Place ${fmtNum(r.place)}` }), h("span", { text: `Year ${fmtNum(r.time)}` }), h("strong", { text: fmtNum(r.total) })));
   }
   positionGamePop();
 }
@@ -2731,7 +2736,7 @@ function renderResults(card) {
       stat("Played", fmtNum(days.length))),
     h("div", { class: "g-scroll" }, h("ol", { class: "g-rows" }, days.map((d) => h("li", { class: "g-row g-day" },
       h("span", { text: fmtDay(d) }),
-      h("i", { class: "g-bar", "aria-hidden": "true" }, h("i", { style: `width: ${clamp(history[d].score / (history[d].rounds * 100), 0, 100)}%` })),
+      h("i", { class: "g-bar", "aria-hidden": "true" }, h("i", { style: `width: ${clamp(history[d].score / (history[d].rounds * 2), 0, 100)}%` })),
       h("b", { text: fmtNum(history[d].score) }))))),
     back);
 }
